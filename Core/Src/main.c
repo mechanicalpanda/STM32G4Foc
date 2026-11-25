@@ -29,6 +29,9 @@
 #include "PLL.h"
 #include "Lan9252.h"
 #include "Lan9252_my.h"
+#include "applInterface.h"
+#include "el9800hw.h"
+#include "cia402appl.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -120,6 +123,9 @@ int fputc(int ch, FILE * f)
 	return ch;
 }
 
+extern void HW_EscExtiCallback(uint16_t gpioPin);
+extern void HW_EscServicePdi(void);
+
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
 	switch(GPIO_Pin)
@@ -131,6 +137,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 			HAL_GPIO_TogglePin(LED0_GPIO_Port,LED1_Pin);
 			break;
 		case GPIO_PIN_14:
+			break;
+		default:
+			HW_EscExtiCallback(GPIO_Pin);
 			break;
 	}
 		
@@ -149,6 +158,7 @@ static void MX_USART2_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_SPI3_Init(void);
 /* USER CODE BEGIN PFP */
+extern UINT16 CiA402_Init(void);
 
 /* USER CODE END PFP */
 
@@ -192,8 +202,10 @@ extern float speed_after_filter;
 extern float speed_count_tick;
 extern float vq_ff;
 uint32_t value = 0;
+uint32_t count = 0;
 uint32_t value_CSR = 0;
 uint32_t value_CSR_write = 0;
+volatile HAL_StatusTypeDef pram_test_status = HAL_BUSY;
 /* USER CODE END 0 */
 
 /**
@@ -244,6 +256,13 @@ int main(void)
 	
 	HAL_Delay(100);
 	
+	#if 1
+	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_RESET);
+	HAL_Delay(100);
+	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_SET);
+	
+	HAL_Delay(100);
+	
 	//lan init
 	HAL_StatusTypeDef ret = LAN9252_WaitReady(5000);
 	
@@ -266,28 +285,20 @@ int main(void)
 		HAL_UART_Transmit_DMA(&huart2, (const uint8_t *)"CSR_Re", 7);
 	}
 	
-	ret = LAN9252_CSR_Write(0x0f80, 4, 0x11223344);
+//	ret = LAN9252_CSR_Write(0x0f80, 4, 0x11223344);
+//	
+//	ret = LAN9252_CSR_Read(0x0f80, 4, &value_CSR_write);
+//	
+//	if (ret == HAL_OK && value == 0x87654321UL)
+//	{
+//		pram_test_status = LAN9252_PRAM_SelfTest();
+//	}
+#endif
 	
-	ret = LAN9252_CSR_Read(0x0f80, 4, &value_CSR_write);
-
-//	lan_status = LAN9252_Init();
-
-//	if (lan_status == HAL_OK)
-//	{
-//		  HAL_UART_Transmit_DMA(&huart2, (const uint8_t *)"LANOK", 6);
-//			lan_status = LAN9252_SelfTest(10000U, &lan_errors);
-//		
-//      if (lan_status == HAL_OK)
-//          lan_status = LAN9252_CSR_SelfTest();
-//      if (lan_status == HAL_OK)
-//          lan_status = LAN9252_CSR_WriteSelfTest();
-//      if (lan_status == HAL_OK)
-//          lan_status = LAN9252_PRAM_SelfTest();
-//	}
-//	else
-//	{
-//		  HAL_UART_Transmit_DMA(&huart2, (const uint8_t *)"LANBAD", 7);
-//	}
+	if (LAN9252_WaitReady(5000U) != HAL_OK)
+	{
+		Error_Handler();
+	}
 
 //	uint8_t _dbg_Buff[1500];
 	
@@ -354,6 +365,16 @@ int main(void)
 	VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
 
 		
+    /* Start SSC after the blocking motor calibration above. */
+    if (HW_Init() != 0U ||
+        MainInit() != 0U ||
+        CiA402_Init() != 0U ||
+        APPL_GenerateMapping(&nPdInputSize, &nPdOutputSize) != 0U)
+    {
+        HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_RESET);
+        Error_Handler();
+    }
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -363,6 +384,9 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    MainLoop();
+    HW_EscServicePdi();
+		count++;
 		//HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port,PM1_CTRL_SD_Pin,GPIO_PIN_SET);
     //TIM1_ThreePhase_DebugRead();
 		//HAL_Delay(100);
@@ -374,7 +398,7 @@ int main(void)
 //		test = test + 0.01;
 //		if(test > 10.0)
 //			test = 0;
-		encoder = (uint32_t)(__HAL_TIM_GET_COUNTER(&htim3));
+//		encoder = (uint32_t)(__HAL_TIM_GET_COUNTER(&htim3));
 		
 //		Vofa_packet.fdata[0] = speed_count_tick;
 //		Vofa_packet.fdata[1] = speed_count_tick * 12;
@@ -605,7 +629,7 @@ static void MX_SPI3_Init(void)
   hspi3.Init.CLKPolarity = SPI_POLARITY_LOW;
   hspi3.Init.CLKPhase = SPI_PHASE_1EDGE;
   hspi3.Init.NSS = SPI_NSS_SOFT;
-  hspi3.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_128;
+  hspi3.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
   hspi3.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi3.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi3.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;

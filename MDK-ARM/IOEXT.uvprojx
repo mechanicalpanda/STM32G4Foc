@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32G474xx,ARM_MATH_CM4,__TARGET_FPU_VFP</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;../User;../Drivers/CMSIS/DSP/Include</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc;../Drivers/STM32G4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32G4xx/Include;../Drivers/CMSIS/Include;../User;../Drivers/CMSIS/DSP/Include;..\SSCEthercat;..\bsp\spiflash;..\bsp\GeneralTIM;..\bsp\gpio</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -903,6 +903,76 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>EtherCAT_CiA402</GroupName>
+          <Files>
+            <File>
+              <FileName>cia402appl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\cia402appl.c</FilePath>
+            </File>
+            <File>
+              <FileName>coeappl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\coeappl.c</FilePath>
+            </File>
+            <File>
+              <FileName>ecatappl.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\ecatappl.c</FilePath>
+            </File>
+            <File>
+              <FileName>ecatcoe.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\ecatcoe.c</FilePath>
+            </File>
+            <File>
+              <FileName>ecatslv.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\ecatslv.c</FilePath>
+            </File>
+            <File>
+              <FileName>el9800hw.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\el9800hw.c</FilePath>
+            </File>
+            <File>
+              <FileName>mailbox.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\mailbox.c</FilePath>
+            </File>
+            <File>
+              <FileName>objdef.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\objdef.c</FilePath>
+            </File>
+            <File>
+              <FileName>sdoserv.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\SSCEthercat\sdoserv.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>BSP</GroupName>
+          <Files>
+            <File>
+              <FileName>bsp_spiflash.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\spiflash\bsp_spiflash.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_GeneralTIM.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\GeneralTIM\bsp_GeneralTIM.c</FilePath>
+            </File>
+            <File>
+              <FileName>bsp_gpio.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\bsp\gpio\bsp_gpio.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>::CMSIS</GroupName>
         </Group>
       </Groups>
@@ -921,5 +991,14 @@
     </components>
     <files/>
   </RTE>
+
+  <LayerInfo>
+    <Layers>
+      <Layer>
+        <LayName>IOEXT</LayName>
+        <LayPrjMark>1</LayPrjMark>
+      </Layer>
+    </Layers>
+  </LayerInfo>
 
 </Project>
