@@ -232,6 +232,7 @@ const int ADCSUMCOUNT = 1000;
 
 VoltageLPF_t voltage_filter;
 float speed_count_tick;
+volatile int32_t motor_actual_speed_rpm;
 inline void VoltageLPF_Init(VoltageLPF_t *f,
                                    float vd_initial,
                                    float vq_initial)
@@ -352,6 +353,24 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			 adc_raw_res[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_2);
 			 adc_raw_res[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_3);
 			 
+            const bool speedSampleDue = (++speed_Div_count >= 8);
+            if (speedSampleDue)
+            {
+                speed_Div_count = 0;
+                enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
+                speed_count = enc - enc_last;
+                if (speed_count > 0 && __HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+                    speed_count -= ELEC_COUNT;
+                if (speed_count < 0 && !__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+                    speed_count += ELEC_COUNT;
+                enc_last = enc;
+
+                EncoderPLL_Update(&encoder_pll, enc);
+                speed_count_tick = EncoderPLL_GetCountPerTick(&encoder_pll);
+                speed_after_filter = speed_count_tick;
+                motor_actual_speed_rpm = (int32_t)(encoder_pll.speed * (60.0f / ENC_PLL_CPR));
+            }
+
 			if(isCurrCalib == false)
 			{
 				 if(adccount == ADCSUMCOUNT)
@@ -379,9 +398,8 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
                 PI_Cur_d.output = 0.0f;
                 PI_Cur_q.integral = 0.0f;
                 PI_Cur_q.output = 0.0f;
-                speed_Div_count = 7;
-                speed_count_last = 0.0f;
-                speed_count_last_last = 0.0f;
+                speed_count_last = speed_after_filter;
+                speed_count_last_last = speed_after_filter;
                 return;
             }
 
@@ -427,32 +445,6 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 					break;
 			  }
 			}
-//			else if(AdcInjectSel == TWOSAMPLE_1)		
-//			{		
-//				
-//			current.a = -(adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
-//		  current.b = -(adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
-//	    current.c = -(adc_raw_res[2] - curr_offset_c) * ADCbitCurrent;
-//        
-//				switch (sector_sample)
-//				{					
-//				case SECTOR_1: // 扇区1 重构A
-//			  case SECTOR_6: // 扇区6
-//				current.a = -(current.b+current.c);	
-//					break;
-//				case SECTOR_2: // 扇区2 重构B
-//				case SECTOR_3: // 扇区3
-//			  current.b = -(current.a+current.c);	
-//					
-//					break;
-//				case SECTOR_4: // 扇区4 重构C
-//				case SECTOR_5: // 扇区5
-//				current.c = -(current.a+current.b);		
-//					break;				
-//				default:				
-//					break;
-//			  }
-//		   }
 #else
        current.a = (adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
 		   current.b = (adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
@@ -469,33 +461,8 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     Park_out = Park_Transform(Clarke_out, Angle); 		 
 #endif		 
 	
-		if( speed_Div_count++ >= 7) //速度环
-		{
-			 speed_Div_count = 0;
-			 
-			 enc = (uint32_t)(__HAL_TIM_GET_COUNTER(&htim3));
-			 
-			 speed_count = enc - enc_last;
-			  
-			if((speed_count > 0)&&(__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3) == 1))
-			{
-				 speed_count = speed_count - ELEC_COUNT;
-			}
-			if((speed_count < 0)&&(__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3) == 0))
-			{
-				 speed_count = speed_count + ELEC_COUNT;
-			}
-			
-			EncoderPLL_Update(&encoder_pll, enc);
-			float position_count = encoder_pll.position;
-      float speed_count_s  = encoder_pll.speed;
-      speed_count_tick = EncoderPLL_GetCountPerTick(&encoder_pll);
-			//PLL速度估计
-		
-			 
-			enc_last = enc;
-			//speed_after_filter = LPF2_Update(&speed_filter, speed_count);
-            speed_after_filter = speed_count_tick;
+        if (speedSampleDue)
+        {
             Iq_trg = PI_Update_Speed(&current_speed_pid, motor_speed_reference,
                                      speed_after_filter, speed_count_last,
                                      speed_count_last_last, Kd_Speed, speed_after_filter);

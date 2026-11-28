@@ -30,6 +30,7 @@ extern LPF2_t speed_filter;
 extern volatile bool isCurrCalib;
 extern volatile bool motor_control_active;
 extern volatile float motor_speed_reference;
+extern volatile int32_t motor_actual_speed_rpm;
 extern volatile uint32_t motor_encoder_zero;
 bool MotorAngleIsReady(void);
 void MotorStop(void);

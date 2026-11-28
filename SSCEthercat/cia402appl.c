@@ -101,6 +101,7 @@ UINT16 CiA402_Init(void)
         LocalAxes[AxisCnt].u16PendingOptionCode = 0x00;
 
         LocalAxes[AxisCnt].fCurPosition = 0;
+        LocalAxes[AxisCnt].i32SimulatedVelocity = 0;
         LocalAxes[AxisCnt].u32CycleTime = 0;
 
 
@@ -319,6 +320,8 @@ void CiA402_StateMachine(void)
     UINT16 StatusWord = 0;
     UINT16 ControlWord6040 = 0;
     UINT16 counter = 0;
+
+    LocalAxes[0].Objects.objVelocityActualValue = motor_actual_speed_rpm;
 
     for(counter = 0; counter < MAX_AXES;counter++)
     {
@@ -567,7 +570,7 @@ void CiA402_DummyMotionControl(TCiA402Axis *pCiA402Axis)
     and a valid mode of operation is set*/
 
     /*calculate actual position */
-    pCiA402Axis->fCurPosition += ((double)pCiA402Axis->Objects.objVelocityActualValue) * IncFactor;
+    pCiA402Axis->fCurPosition += ((double)pCiA402Axis->i32SimulatedVelocity) * IncFactor;
     pCiA402Axis->Objects.objPositionActualValue = (INT32)(pCiA402Axis->fCurPosition);
 
 
@@ -606,7 +609,7 @@ void CiA402_DummyMotionControl(TCiA402Axis *pCiA402Axis)
             pCiA402Axis->Objects.objStatusWord |= STATUSWORD_INTERNAL_LIMIT;
         }
     }
-    pCiA402Axis->Objects.objVelocityActualValue= i32TargetVelocity;
+    pCiA402Axis->i32SimulatedVelocity = i32TargetVelocity;
 
     /*Accept new mode of operation*/
     pCiA402Axis->Objects.objModesOfOperationDisplay = pCiA402Axis->Objects.objModesOfOperation;

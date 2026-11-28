@@ -242,11 +242,13 @@ static void MotorInit(void)
         HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1) != HAL_OK ||
         HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2) != HAL_OK ||
         HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3) != HAL_OK ||
-        HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL) != HAL_OK ||
-        HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK)
+        HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL) != HAL_OK)
     {
         Error_Handler();
     }
+    EncoderPLL_Init(&encoder_pll, __HAL_TIM_GET_COUNTER(&htim3));
+    if (HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK)
+        Error_Handler();
 }
 
 static void MotorService(void)
@@ -289,7 +291,6 @@ static void MotorService(void)
     motor_speed_reference = (float)targetRpm * (ENC_PLL_CPR * ENC_PLL_TS / 60.0f);
     if (!motor_control_active)
     {
-        EncoderPLL_Init(&encoder_pll, __HAL_TIM_GET_COUNTER(&htim3));
         VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
         setPhaseVoltage(0.0f, 0.0f, 0.0f);
         HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_SET);

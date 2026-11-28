@@ -615,6 +615,7 @@ typedef struct
 
     UINT16      i16State; /**< \brief Axis state*/
     UINT16      u16PendingOptionCode; /**< \brief Pending operation code*/
+    INT32       i32SimulatedVelocity; /**< Velocity used by simulated position feedback. */
     double      fCurPosition; /**< \brief Current position within control loop*/
     UINT32      u32CycleTime; /**< \brief Motion controller cycletime in us*/
 
