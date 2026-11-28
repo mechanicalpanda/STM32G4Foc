@@ -1258,6 +1258,7 @@ PROTO void APPL_OutputMapping(UINT16* pData);
 
 PROTO void CiA402_LocalError(UINT16 ErrorCode);
 PROTO void CiA402_StateMachine(void);
+PROTO BOOL CiA402_GetMotorCommand(INT32 *targetRpm, BOOL *operationEnabled);
 
 #undef PROTO
 /** @}*/

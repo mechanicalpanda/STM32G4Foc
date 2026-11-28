@@ -44,6 +44,7 @@ V4.30 : create file (state machine; handling state transition options; input fee
 /* ECATCHANGE_END(V5.11) ECAT11*/
 
 #include "coeappl.h"
+#include "adc_injected.h"
 
 #define _CiA402_
 #include "cia402appl.h"
@@ -277,6 +278,32 @@ void CiA402_DeallocateAxis(void)
     }
 
 }
+static BOOL CiA402_HasMotorEnableRequest(const TCiA402Axis *axis)
+{
+    return nAlStatus == STATE_OP &&
+           bEcatOutputUpdateRunning && bEcatFirstOutputsReceived &&
+           axis->bAxisIsActive && axis->u16PendingOptionCode == 0 &&
+           axis->Objects.objModesOfOperation == CYCLIC_SYNC_VELOCITY_MODE &&
+           (axis->Objects.objControlWord & CONTROLWORD_COMMAND_ENABLEOPERATION_MASK) ==
+               CONTROLWORD_COMMAND_ENABLEOPERATION;
+}
+
+BOOL CiA402_GetMotorCommand(INT32 *targetRpm, BOOL *operationEnabled)
+{
+    const TCiA402Axis *axis = &LocalAxes[0];
+
+    *targetRpm = 0;
+    *operationEnabled = FALSE;
+    if (!CiA402_HasMotorEnableRequest(axis))
+        return FALSE;
+
+    *operationEnabled = axis->i16State == STATE_OPERATION_ENABLED;
+    if (*operationEnabled)
+        *targetRpm = axis->Objects.objTargetVelocity;
+
+    return *operationEnabled || axis->i16State == STATE_SWITCHED_ON;
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////
 /**
  \brief    CiA402-Statemachine
@@ -368,7 +395,7 @@ void CiA402_StateMachine(void)
                     pCiA402Axis->i16State = STATE_SWITCH_ON_DISABLED; // Transition 10
 
                 } else
-                    if ((ControlWord6040 & CONTROLWORD_COMMAND_ENABLEOPERATION_MASK) == CONTROLWORD_COMMAND_ENABLEOPERATION)
+                    if (CiA402_HasMotorEnableRequest(pCiA402Axis) && MotorAngleIsReady())
                     {
                         pCiA402Axis->i16State = STATE_OPERATION_ENABLED;  // Transition 4
                         //The Axis function shall be enabled and all internal set-points cleared.
@@ -1074,6 +1101,7 @@ UINT16 APPL_StartOutputHandler(void)
 
 UINT16 APPL_StopOutputHandler(void)
 {
+    MotorStop();
     return ALSTATUSCODE_NOERROR;
 }
 

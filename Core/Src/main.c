@@ -206,6 +206,97 @@ uint32_t count = 0;
 uint32_t value_CSR = 0;
 uint32_t value_CSR_write = 0;
 volatile HAL_StatusTypeDef pram_test_status = HAL_BUSY;
+
+#define MOTOR_ALIGNMENT_TIME_MS  3000U
+#define MOTOR_CSV_LIMIT_RPM      600
+
+volatile bool motor_control_active;
+volatile float motor_speed_reference;
+volatile uint32_t motor_encoder_zero;
+
+static bool motor_angle_ready;
+static bool motor_aligning;
+static uint32_t align_start_ms;
+
+bool MotorAngleIsReady(void)
+{
+    return motor_angle_ready;
+}
+
+void MotorStop(void)
+{
+    HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_RESET);
+    motor_control_active = false;
+    motor_speed_reference = 0.0f;
+    motor_aligning = false;
+}
+
+static void MotorInit(void)
+{
+    MotorStop();
+    setPhaseVoltage(0.0f, 0.0f, 0.0f);
+    if (HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1) != HAL_OK ||
+        HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2) != HAL_OK ||
+        HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3) != HAL_OK ||
+        HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4) != HAL_OK ||
+        HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1) != HAL_OK ||
+        HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2) != HAL_OK ||
+        HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3) != HAL_OK ||
+        HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL) != HAL_OK ||
+        HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK)
+    {
+        Error_Handler();
+    }
+}
+
+static void MotorService(void)
+{
+    INT32 targetRpm;
+    BOOL operationEnabled;
+
+    if (!CiA402_GetMotorCommand(&targetRpm, &operationEnabled) || !isCurrCalib)
+    {
+        MotorStop();
+        return;
+    }
+
+    if (!motor_angle_ready)
+    {
+        if (!motor_aligning)
+        {
+            setPhaseVoltage(0.0f, 1.8f, 0.0f);
+            align_start_ms = HAL_GetTick();
+            motor_aligning = true;
+            HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_SET);
+        }
+        else if ((uint32_t)(HAL_GetTick() - align_start_ms) >= MOTOR_ALIGNMENT_TIME_MS)
+        {
+            motor_encoder_zero = __HAL_TIM_GET_COUNTER(&htim3);
+            MotorStop();
+            motor_angle_ready = true;
+        }
+        return;
+    }
+
+    if (!operationEnabled)
+        return;
+
+    if (targetRpm > MOTOR_CSV_LIMIT_RPM)
+        targetRpm = MOTOR_CSV_LIMIT_RPM;
+    else if (targetRpm < -MOTOR_CSV_LIMIT_RPM)
+        targetRpm = -MOTOR_CSV_LIMIT_RPM;
+
+    motor_speed_reference = (float)targetRpm * (ENC_PLL_CPR * ENC_PLL_TS / 60.0f);
+    if (!motor_control_active)
+    {
+        EncoderPLL_Init(&encoder_pll, __HAL_TIM_GET_COUNTER(&htim3));
+        VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
+        setPhaseVoltage(0.0f, 0.0f, 0.0f);
+        HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_SET);
+        motor_control_active = true;
+    }
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -256,7 +347,7 @@ int main(void)
 	
 	HAL_Delay(100);
 	
-	#if 1
+	#if 0
 	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_RESET);
 	HAL_Delay(100);
 	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_SET);
@@ -326,46 +417,10 @@ int main(void)
 //			Error_Handler();
 //	}
 
-	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
-	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
-	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
-	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
+    LPF2_Init(&speed_filter, 50.0f);
+    VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
+    MotorInit();
 
-	HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_1);
-	HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_2);
-	HAL_TIMEx_PWMN_Start(&htim1, TIM_CHANNEL_3);
-
-//	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 500);
-//	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_2, 1000);
-//	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 1500);
-//	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, 4999);
-
-  HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL);
-	
-	
-	
-	HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port,PM1_CTRL_SD_Pin,GPIO_PIN_SET); //�?启电压控�?
-	
-//	HAL_Delay(1000);
-//	HAL_ADCEx_InjectedStart_IT(&hadc1);
-//	HAL_Delay(2000);
-	
-	//机械零点寻找
-	setPhaseVoltage(0.0, 1.8, 0);		
-	HAL_Delay(3000);
-	__HAL_TIM_SET_COUNTER(&htim3, 0); //90°
-	
-	EncoderPLL_Init(&encoder_pll, 0);
-	
-	HAL_ADCEx_InjectedStart_IT(&hadc1);
-	
-	
-	
-	LPF2_Init(&speed_filter, 50.0);
-	VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
-
-		
-    /* Start SSC after the blocking motor calibration above. */
     if (HW_Init() != 0U ||
         MainInit() != 0U ||
         CiA402_Init() != 0U ||
@@ -386,6 +441,7 @@ int main(void)
     /* USER CODE BEGIN 3 */
     MainLoop();
     HW_EscServicePdi();
+    MotorService();
 		count++;
 		//HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port,PM1_CTRL_SD_Pin,GPIO_PIN_SET);
     //TIM1_ThreePhase_DebugRead();

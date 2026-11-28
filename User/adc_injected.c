@@ -220,10 +220,10 @@ float vq_pi = 0.0;
 //#define OPENLOOP
 
 float Id_trg = 0.0;	
-float Iq_trg = 0.2;
+float Iq_trg = 0.0f;
 float speed_after_filter = 0.0;
 float Kd_Speed = -2.0;
-bool isCurrCalib = true;
+volatile bool isCurrCalib = true;
 int adccount = 0;
 int adc0sum = 0;
 int adc1sum = 0;
@@ -370,9 +370,25 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			else
 			{
 			
+            if (!motor_control_active)
+            {
+                Iq_trg = 0.0f;
+                current_speed_pid.integral = 0.0f;
+                current_speed_pid.output = 0.0f;
+                PI_Cur_d.integral = 0.0f;
+                PI_Cur_d.output = 0.0f;
+                PI_Cur_q.integral = 0.0f;
+                PI_Cur_q.output = 0.0f;
+                speed_Div_count = 7;
+                speed_count_last = 0.0f;
+                speed_count_last_last = 0.0f;
+                return;
+            }
+
 			count_test++;
 		
-			Angle =  _normalizeAngle(__HAL_TIM_GET_COUNTER(&htim3) * POLEPAIR * _2PI / ELEC_COUNT );
+			Angle = _normalizeAngle(((int32_t)__HAL_TIM_GET_COUNTER(&htim3) -
+                                     (int32_t)motor_encoder_zero) * (POLEPAIR * _2PI / ELEC_COUNT));
 			 
 #ifdef 		DYN_ADC_SAMPL	
 			if(AdcInjectSel == ADCINVALDE)
@@ -479,18 +495,11 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			 
 			enc_last = enc;
 			//speed_after_filter = LPF2_Update(&speed_filter, speed_count);
-			speed_after_filter = speed_count_tick;
-			//speed_after_filter = speed_count * speed_filter_para + (1 - speed_filter_para) * speed_count_last;
-			//Iq_trg = PI_Update(&current_speed_pid, 50, speed_count);
-			//Iq_trg = PI_Update_Speed(&current_speed_pid, 50, speed_count, speed_count_last,speed_count_last_last, Kd_Speed, speed_count); 
-			
-			
-			//Iq_trg = PI_Update_Speed(&current_speed_pid, 50, speed_after_filter, speed_count_last,speed_count_last_last, Kd_Speed, speed_count); 
-				Iq_trg = PI_Update_Speed(&current_speed_pid, 50, speed_after_filter, speed_count_last,speed_count_last_last, Kd_Speed, speed_after_filter); 
-			
-			
-			//Iq_trg = PI_Update(&current_speed_pid, 50, speed_after_filter);
-			
+            speed_after_filter = speed_count_tick;
+            Iq_trg = PI_Update_Speed(&current_speed_pid, motor_speed_reference,
+                                     speed_after_filter, speed_count_last,
+                                     speed_count_last_last, Kd_Speed, speed_after_filter);
+
 			speed_count_last_last = speed_count_last;
 			speed_count_last = speed_after_filter;
 			

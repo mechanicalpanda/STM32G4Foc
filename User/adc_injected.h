@@ -3,6 +3,7 @@
 
 #include "stm32g4xx_hal.h"
 #include "FOC.h"
+#include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +27,12 @@ extern volatile uint32_t adc_test_stage;
 extern volatile HAL_StatusTypeDef adc_test_status;
 extern volatile uint32_t adc_test_error;
 extern LPF2_t speed_filter;
+extern volatile bool isCurrCalib;
+extern volatile bool motor_control_active;
+extern volatile float motor_speed_reference;
+extern volatile uint32_t motor_encoder_zero;
+bool MotorAngleIsReady(void);
+void MotorStop(void);
 /* Call once after MX_ADC1_Init() and MX_TIM1_Init(), before starting either.
  * Requires TIM1 input clock = 160 MHz. Configures TIM1 base, CH4 and TRGO.
  * Uses CubeMX handles hadc1/htim1 and the existing ADC1_2_IRQHandler.
