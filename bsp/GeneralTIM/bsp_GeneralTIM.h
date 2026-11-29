@@ -5,6 +5,10 @@
 
 #define BSP_ECAT_TIMER_TICKS_PER_MS 2000U
 
+#define BSP_EcatTimerNow() (TIM2->CNT)
+
 HAL_StatusTypeDef BSP_EcatTimerStart(void);
+uint32_t BSP_EcatTimerElapsed(void);
+void BSP_EcatTimerClearElapsed(void);
 
 #endif

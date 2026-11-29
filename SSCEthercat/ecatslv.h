@@ -434,8 +434,8 @@ PROTO    UINT16                         nEscAddrInputData; /**< \brief Contains 
 ------
 -----------------------------------------------------------------------------------------*/
 /*ECATCHANGE_START(V5.11) HW1*/
-PROTO void EnableSyncManChannel(UINT8 channel);
-PROTO void DisableSyncManChannel(UINT8 channel);
+PROTO UINT16 EnableSyncManChannel(UINT8 channel);
+PROTO UINT16 DisableSyncManChannel(UINT8 channel);
 PROTO TSYNCMAN ESCMEM *GetSyncMan(UINT8 channel);
 /*ECATCHANGE_END(V5.11) HW1*/
 PROTO void SetALStatus(UINT8 alStatus, UINT16 alStatusCode);

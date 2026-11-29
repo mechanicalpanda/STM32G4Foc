@@ -43,6 +43,7 @@
 
 /* Private variables ---------------------------------------------------------*/
 /* USER CODE BEGIN PV */
+volatile uint32_t adcIrqMaxCycles;
 
 /* USER CODE END PV */
 
@@ -301,10 +302,13 @@ void DMA1_Channel4_IRQHandler(void)
 void ADC1_2_IRQHandler(void)
 {
   /* USER CODE BEGIN ADC1_2_IRQn 0 */
-//  testcc++;
+  uint32_t start = DWT->CYCCNT;
   /* USER CODE END ADC1_2_IRQn 0 */
   HAL_ADC_IRQHandler(&hadc1);
   /* USER CODE BEGIN ADC1_2_IRQn 1 */
+  uint32_t elapsed = DWT->CYCCNT - start;
+  if (elapsed > adcIrqMaxCycles)
+    adcIrqMaxCycles = elapsed;
 
   /* USER CODE END ADC1_2_IRQn 1 */
 }

@@ -18,7 +18,7 @@
 
 #define CURRENT_ZERO_OFFSET_ADC 1488
 
-#define ADCbitCurrent (0.00671384)
+#define ADCbitCurrent (0.00671384f)
 
 typedef enum{THREESAMPLE, TWOSAMPLE, TWOSAMPLE_1, ADCINVALDE} ADCINJ;
 extern ADCINJ AdcInjectSel;
@@ -72,6 +72,8 @@ void Set_PWM(float _CCR1, float _CCR2, float _CCR3);
 Clarke_t Clarke_Transform(ThreePhase_t current) ;
 Park_t Park_Transform(Clarke_t clarke, float theta);
 Clarke_t Inverse_Park_Transform(Park_t park, float theta) ;
+Park_t Park_Transform_PreCal(Clarke_t clarke, float sin_theta, float cos_theta);
+uint16_t setPhaseVoltagePrecal(float Uq, float Ud, float sin_theta, float cos_theta);
 float _normalizeAngle(float angle);
 extern const float sqrt3;
 #define  _2PI  (6.28318530717958f)

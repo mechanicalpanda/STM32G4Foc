@@ -1,38 +1,25 @@
-
-
-/* 包含头文件 ----------------------------------------------------------------*/
+/* LAN9252 SPI PDI transport. SPI3 is configured in MX_SPI3_Init(). */
 #include "bsp_spiflash.h"
+#include "bsp_GeneralTIM.h"
 #include <stdio.h>
-#include "ecat_def.h"
+#include <string.h>
 
-#define u32 uint32_t
-/* 私有类型定义 --------------------------------------------------------------*/
-/* 私有宏定义 ----------------------------------------------------------------*/
-#define Dummy_Byte                      0xFF
+#define PRAM_READ_FIFO_REG      0x0000U
+#define PRAM_WRITE_FIFO_REG     0x0020U
+#define PRAM_READ_ADDR_LEN_REG  0x0308U
+#define PRAM_READ_CMD_REG       0x030CU
+#define PRAM_WRITE_ADDR_LEN_REG 0x0310U
+#define PRAM_WRITE_CMD_REG      0x0314U
+#define PRAM_BUSY               (1UL << 31)
+#define PRAM_ABORT              (1UL << 30)
+#define PRAM_AVAILABLE          1U
+#define PRAM_AVAILABLE_COUNT    (0x1FU << 8)
+#define ESC_POLL_TIMEOUT_TICKS  (BSP_ECAT_TIMER_TICKS_PER_MS / 5U) /* 200 us */
+/* Each FIFO offers eight consecutive dword aliases for SPI burst access. */
+#define PRAM_BURST_BYTES        32U
 
-/* 私有变量 ------------------------------------------------------------------*/
-/* LAN9252 process RAM registers and status bits. */
-#define ECAT_REG_BASE_ADDR              0x0300
-#define PRAM_READ_ADDR_LEN_OFFSET       0x08
-#define PRAM_READ_CMD_OFFSET            0x0c
-#define PRAM_WRITE_ADDR_LEN_OFFSET      0x10
-#define PRAM_WRITE_CMD_OFFSET           0x14
-#define PRAM_SPACE_AVBL_COUNT_MASK      0x1f
-#define IS_PRAM_SPACE_AVBL_MASK         0x01
-#define PRAM_READ_ADDR_LEN_REG          ECAT_REG_BASE_ADDR+PRAM_READ_ADDR_LEN_OFFSET
-#define PRAM_READ_CMD_REG               ECAT_REG_BASE_ADDR+PRAM_READ_CMD_OFFSET
-#define PRAM_WRITE_ADDR_LEN_REG         ECAT_REG_BASE_ADDR+PRAM_WRITE_ADDR_LEN_OFFSET
-#define PRAM_WRITE_CMD_REG              ECAT_REG_BASE_ADDR+PRAM_WRITE_CMD_OFFSET
-#define PRAM_READ_FIFO_REG              0x04
-#define PRAM_WRITE_FIFO_REG             0x20
-#define PRAM_RW_ABORT_MASK      ((unsigned long)1 << 30)
-#define PRAM_RW_BUSY_32B        ((unsigned long)1 << 31)
-#define PRAM_RW_BUSY_8B         ((unsigned long)1 << 7)
-
-/* SPI3 is initialized by MX_SPI3_Init() in main.c. */
 extern SPI_HandleTypeDef hspi3;
 
-/* ST-Link diagnostics for the LAN9252 SPI and PRAM read path. */
 volatile struct
 {
     uint32_t spiOperation;
@@ -48,582 +35,311 @@ volatile struct
     uint32_t pramReadsDone;
 } escReadTrace;
 
-/*******************************************************************************
-* Function Name  : WR_CMD
-* Description    : Read and Wire data to ET1100 
-* Input          : - cmd: the data send to ET1100
-* Output         : none
-* Return         : temp: the data read from ET1100
-* Attention		 : None
-*******************************************************************************/
-uint8_t WR_CMD (uint8_t cmd)  
-{ 
-
-  uint8_t temp,d_send=cmd;
-	
-  if(HAL_SPI_TransmitReceive(&hspi3,&d_send,&temp,1,0xFFFFFF)!=HAL_OK)
-    temp=Dummy_Byte;
- 
-  return temp; 
-
-} 
-
-/*******************************************************************************
-* Function Name  : SPIWrite
-* Description    : Wire byte data to lan9252
-* Input          : - data: the data send to LAN9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWrite(UINT8 data)
+void BSP_EcatSpiInit(void)
 {
-   //WR_CMD(data);
-    escReadTrace.spiOperation = 1;
-    HAL_StatusTypeDef status = HAL_SPI_Transmit(&hspi3, &data, 1, 2000);
-    escReadTrace.spiOperation = 0;
-    escReadTrace.spiWrites++;
-    if (status != HAL_OK)
-    {
-        escReadTrace.spiErrors++;
-        escReadTrace.lastError = hspi3.ErrorCode;
-    }
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    SET_BIT(hspi3.Instance->CR2, SPI_CR2_FRXTH);
+
+    /* DMA2 channels 1/2 use DMAMUX1 channels 8/9. USART DMA uses DMA1. */
+    __HAL_RCC_DMAMUX1_CLK_ENABLE();
+    __HAL_RCC_DMA2_CLK_ENABLE();
+    DMA2_Channel1->CCR = DMA_CCR_MINC | DMA_PRIORITY_HIGH;
+    DMA2_Channel2->CCR = DMA_CCR_MINC | DMA_CCR_DIR | DMA_PRIORITY_MEDIUM;
+    DMA2_Channel1->CPAR = (uintptr_t)&hspi3.Instance->DR;
+    DMA2_Channel2->CPAR = (uintptr_t)&hspi3.Instance->DR;
+    DMAMUX1_Channel8->CCR = DMA_REQUEST_SPI3_RX;
+    DMAMUX1_Channel9->CCR = DMA_REQUEST_SPI3_TX;
+    DMA2->IFCR = DMA_IFCR_CGIF1 | DMA_IFCR_CGIF2;
 }
 
-/*******************************************************************************
-* Function Name  : SPIRead
-* Description    : read byte data from lan9252
-* Input          : none
-* Output         : none
-* Return         : data: read from lan9252
-* Attention		 : None
-*******************************************************************************/
-UINT8 SPIRead(void)
+uint8_t BSP_EcatSpiHasFault(void)
 {
-//    UINT8 data;			
-//    data = WR_CMD(0);
-//    return (data);
-	
-   UINT8 data;   
-    escReadTrace.spiOperation = 2;
-    HAL_StatusTypeDef status = HAL_SPI_Receive(&hspi3, &data, 1, 2000);
-    escReadTrace.spiOperation = 0;
-    escReadTrace.spiReads++;
-    if (status != HAL_OK)
-    {
-        escReadTrace.spiErrors++;
-        escReadTrace.lastError = hspi3.ErrorCode;
-    }
-    return (data);	
+    return escReadTrace.spiErrors != 0U;
 }
 
-
-/*******************************************************************************
-* Function Name  : SPIReadDWord
-* Description    : read word data from lan9252
-* Input          : Address：the addreoss to be read from lan9252
-* Output         : none
-* Return         : data: word data from lan9252
-* Attention		 : None
-*******************************************************************************/
-uint32_t SPIReadDWord (uint16_t Address)
+uint32_t BSP_EcatSpiErrorCount(void)
 {
-    UINT32_VAL dwResult;
-    UINT16_VAL wAddr;
-		
-    wAddr.Val  = Address;
-    //Assert CS line
+    return escReadTrace.spiErrors;
+}
+
+static uint8_t SpiDeadlineExpired(uint32_t start)
+{
+    return (uint32_t)(BSP_EcatTimerNow() - start) >= ESC_POLL_TIMEOUT_TICKS;
+}
+
+static uint8_t SpiFault(uint32_t error)
+{
+    escReadTrace.spiErrors++;
+    escReadTrace.lastError = error;
+    return 0U;
+}
+
+static uint8_t SpiTransfer(uint8_t *frame, uint16_t size, uint8_t read)
+{
+    SPI_TypeDef *spi = hspi3.Instance;
+    uint8_t received[4U + PRAM_BURST_BYTES];
+    const uint32_t complete = DMA_ISR_TCIF1 | DMA_ISR_TCIF2;
+    const uint32_t dmaError = DMA_ISR_TEIF1 | DMA_ISR_TEIF2;
+    const uint32_t spiError = SPI_SR_OVR | SPI_SR_MODF;
+    const uint32_t cr1 = spi->CR1 & ~SPI_CR1_SPE;
+    const uint32_t cr2 = spi->CR2;
+    uint32_t start = BSP_EcatTimerNow();
+    uint32_t error = 0U;
+
+    escReadTrace.spiOperation = read ? 2U : 1U;
+    if (read)
+        escReadTrace.spiReads++;
+    else
+        escReadTrace.spiWrites++;
+
+    DMA2->IFCR = DMA_IFCR_CGIF1 | DMA_IFCR_CGIF2;
+    DMA2_Channel1->CMAR = (uintptr_t)received;
+    DMA2_Channel1->CNDTR = size;
+    DMA2_Channel2->CMAR = (uintptr_t)frame;
+    DMA2_Channel2->CNDTR = size;
+
+    /* RX also drains the SPI FIFO during writes. Arm it before clocking TX. */
+    __DMB();
+    SET_BIT(DMA2_Channel1->CCR, DMA_CCR_EN);
+    SET_BIT(spi->CR2, SPI_CR2_RXDMAEN);
+    SET_BIT(spi->CR1, SPI_CR1_SPE);
     CSLOW();
-    //Write Command
-     SPIWriteByte(CMD_FAST_READ);
-    //Write Address
-    SPIWriteByte(wAddr.byte.HB);
-    SPIWriteByte(wAddr.byte.LB);
-    
-    //Dummy Byte
-    SPIWriteByte(CMD_FAST_READ_DUMMY);
-	  
-    //Read Bytes
-    dwResult.byte.LB = SPIReadByte();
-    dwResult.byte.HB = SPIReadByte();
-    dwResult.byte.UB = SPIReadByte();
-    dwResult.byte.MB = SPIReadByte();
-    //De-Assert CS line
-    CSHIGH();
-   
-    return dwResult.Val;
-}
-/*******************************************************************************
-* Function Name  : SPISendAddr
-* Description    : write address to lan9252
-* Input          : Address：the address write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPISendAddr (uint16_t Address)
-{
-    UINT16_VAL wAddr;
+    SET_BIT(DMA2_Channel2->CCR, DMA_CCR_EN);
+    SET_BIT(spi->CR2, SPI_CR2_TXDMAEN);
 
-    wAddr.Val  = Address;
-    //Write Address
-    SPIWriteByte(wAddr.byte.HB);
-    SPIWriteByte(wAddr.byte.LB);
-}
-
-/*******************************************************************************
-* Function Name  : SPIReadBurstMode
-* Description    : Read word from lan9252 in burst mode
-* Input          : none
-* Output         : none
-* Return         : word data from lan9252
-* Attention		 : None
-*******************************************************************************/
-UINT32 SPIReadBurstMode ()
-{
-    UINT32_VAL dwResult;
-    //Read Bytes
-    dwResult.byte.LB = SPIReadByte();
-    dwResult.byte.HB = SPIReadByte();
-    dwResult.byte.UB = SPIReadByte();
-    dwResult.byte.MB = SPIReadByte();
-    
-    return dwResult.Val;
-}
-
-/*******************************************************************************
-* Function Name  : SPIWriteBurstMode
-* Description    : write data to lan9252 in burst mode
-* Input          : val：the data write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWriteBurstMode (uint32_t Val)
-{
-    UINT32_VAL dwData;
-    dwData.Val = Val;
-    
-    //Write Bytes
-    SPIWriteByte(dwData.byte.LB);
-    SPIWriteByte(dwData.byte.HB);
-    SPIWriteByte(dwData.byte.UB);
-    SPIWriteByte(dwData.byte.MB);
-}
-/*******************************************************************************
-* Function Name  : SPIWriteDWord
-* Description    : write Word lan9252 in 
-* Input          : Address the address write to lan9252
-										val：the data write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWriteDWord (uint16_t Address, uint32_t Val)
-{
-    UINT32_VAL dwData;
-    UINT16_VAL wAddr;
-
-    wAddr.Val  = Address;
-    dwData.Val = Val;
-    //Assert CS line
-    CSLOW();
-    //Write Command
-    SPIWriteByte(CMD_SERIAL_WRITE);
-    //Write Address
-    SPIWriteByte(wAddr.byte.HB);
-    SPIWriteByte(wAddr.byte.LB);
-    //Write Bytes
-    SPIWriteByte(dwData.byte.LB);
-    SPIWriteByte(dwData.byte.HB);
-    SPIWriteByte(dwData.byte.UB);
-    SPIWriteByte(dwData.byte.MB);
-
-    //De-Assert CS line
-    CSHIGH();
-}
-
-/*******************************************************************************
-* Function Name  : SPIReadRegUsingCSR
-* Description    : Read data from lan9252 use CSR
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIReadRegUsingCSR(uint8_t *ReadBuffer, uint16_t Address, uint8_t Count)
-{
-    UINT32_VAL param32_1 = {0};
-    UINT8 i = 0;
-    UINT16_VAL wAddr;
-    wAddr.Val = Address;
-
-    param32_1.v[0] = wAddr.byte.LB;
-    param32_1.v[1] = wAddr.byte.HB;
-    param32_1.v[2] = Count;
-    param32_1.v[3] = ESC_READ_BYTE;
-
-    SPIWriteDWord (ESC_CSR_CMD_REG, param32_1.Val);
-
-    do
+    /* SSC needs the frame before returning. DMA runs through ADC preemption. */
+    for (;;)
     {
-        param32_1.Val = SPIReadDWord (ESC_CSR_CMD_REG);
-		
-    }while(param32_1.v[3] & ESC_CSR_BUSY);
+        uint32_t dmaStatus = DMA2->ISR;
+        uint32_t spiStatus = spi->SR;
 
-    param32_1.Val = SPIReadDWord (ESC_CSR_DATA_REG);
-
-    
-    for(i=0;i<Count;i++)
-         ReadBuffer[i] = param32_1.v[i];
-   
-    return;
-}
-
-/*******************************************************************************
-* Function Name  : SPIWriteRegUsingCSR
-* Description    : write data to lan9252 use CSR
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWriteRegUsingCSR( uint8_t *WriteBuffer, uint16_t Address, uint8_t Count)
-{
-    UINT32_VAL param32_1 = {0};
-    UINT8 i = 0;
-    UINT16_VAL wAddr;
-
-    for(i=0;i<Count;i++)
-         param32_1.v[i] = WriteBuffer[i];
-
-    SPIWriteDWord (ESC_CSR_DATA_REG, param32_1.Val);
-
-
-    wAddr.Val = Address;
-
-    param32_1.v[0] = wAddr.byte.LB;
-    param32_1.v[1] = wAddr.byte.HB;
-    param32_1.v[2] = Count;
-    param32_1.v[3] = ESC_WRITE_BYTE;
-
-    SPIWriteDWord (0x304, param32_1.Val);
-    do
-    {
-        param32_1.Val = SPIReadDWord (0x304);
-
-    }while(param32_1.v[3] & ESC_CSR_BUSY);
-
-    return;
-}
-
-
-/*******************************************************************************
-* Function Name  : SPIReadPDRamRegister
-* Description    : read data from lan9252 pd ram
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIReadPDRamRegister(uint8_t *ReadBuffer, uint16_t Address, uint16_t Count)
-{
-    UINT32_VAL param32_1 = {0};
-    UINT8 i = 0,nlength, nBytePosition;
-    UINT8 nReadSpaceAvblCount;
-
-    escReadTrace.pramStage = 1;
-    escReadTrace.pramAddress = Address;
-    escReadTrace.pramLength = Count;
-    escReadTrace.pramPolls = 0;
-
-//    /*Reset/Abort any previous commands.*/
-    param32_1.Val = (unsigned long int)PRAM_RW_ABORT_MASK;                                                 
-
-    SPIWriteDWord (PRAM_READ_CMD_REG, param32_1.Val);
-
-    escReadTrace.pramStage = 2;
-    /*The host should not modify this field unless the PRAM Read Busy
-    (PRAM_READ_BUSY) bit is a 0.*/
-    do
-    {
-
-			param32_1.Val = SPIReadDWord (PRAM_READ_CMD_REG);
-        escReadTrace.pramCommand = param32_1.Val;
-        escReadTrace.pramPolls++;
-
-    }while((param32_1.v[3] & PRAM_RW_BUSY_8B));
-
-    /*Write address and length in the EtherCAT Process RAM Read Address and
-     * Length Register (ECAT_PRAM_RD_ADDR_LEN)*/
-    escReadTrace.pramStage = 3;
-    param32_1.w[0] = Address;
-    param32_1.w[1] = Count;
-
-    SPIWriteDWord (PRAM_READ_ADDR_LEN_REG, param32_1.Val);
-
-
-    /*Set PRAM Read Busy (PRAM_READ_BUSY) bit(-EtherCAT Process RAM Read Command Register)
-     *  to start read operatrion*/
-
-    param32_1.Val = PRAM_RW_BUSY_32B; /*TODO:replace with #defines*/
-
-    SPIWriteDWord (PRAM_READ_CMD_REG, param32_1.Val);
-
-		
-
-    escReadTrace.pramStage = 4;
-    /*Read PRAM Read Data Available (PRAM_READ_AVAIL) bit is set*/
-    do
-    {			
-      //  param32_1.Val
-			param32_1.Val = SPIReadDWord (PRAM_READ_CMD_REG);
-        escReadTrace.pramCommand = param32_1.Val;
-        escReadTrace.pramPolls++;
-		
-
-    }while(!(param32_1.v[0] & IS_PRAM_SPACE_AVBL_MASK));
-
-    escReadTrace.pramStage = 5;
-    nReadSpaceAvblCount = param32_1.v[1] & PRAM_SPACE_AVBL_COUNT_MASK;
-
-    /*Fifo registers are aliased address. In indexed it will read indexed data reg 0x04, but it will point to reg 0
-     In other modes read 0x04 FIFO register since all registers are aliased*/
-
-    /*get the UINT8 lenth for first read*/
-    //Auto increment is supported in SPIO
-    param32_1.Val = SPIReadDWord (PRAM_READ_FIFO_REG);
-    nReadSpaceAvblCount--;
-    nBytePosition = (Address & 0x03);
-    nlength = (4-nBytePosition) > Count ? Count:(4-nBytePosition);
-    memcpy(ReadBuffer+i ,&param32_1.v[nBytePosition],nlength);
-    Count-=nlength;
-    i+=nlength;
-
-    if (Count != 0U)
-    {
-        //Lets do it in auto increment mode
-        CSLOW();
-
-        //Write Command
-        SPIWriteByte(CMD_FAST_READ);
-
-        SPISendAddr(PRAM_READ_FIFO_REG);
-
-        //Dummy Byte
-        SPIWriteByte(CMD_FAST_READ_DUMMY);
-
-        while(Count)
+        if ((dmaStatus & dmaError) != 0U)
         {
-            param32_1.Val = SPIReadBurstMode();
-
-            nlength = Count > 4 ? 4: Count;
-            memcpy((ReadBuffer+i) ,&param32_1,nlength);
-
-            i+=nlength;
-            Count-=nlength;
-            nReadSpaceAvblCount --;
+            error = HAL_SPI_ERROR_DMA;
+            break;
         }
-
-        CSHIGH();
-    }
-    escReadTrace.pramReadsDone++;
-    escReadTrace.pramStage = 0;
-
-    return;
-}
-/*******************************************************************************
-* Function Name  : SPIWritePDRamRegister
-* Description    : write data from lan9252 pd ram
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWritePDRamRegister(uint8_t *WriteBuffer, uint16_t Address, uint16_t Count)
-{
-    UINT32_VAL param32_1 = {0};
-    UINT8 i = 0,nlength, nBytePosition,nWrtSpcAvlCount;
-
-//    /*Reset or Abort any previous commands.*/
-    param32_1.Val = PRAM_RW_ABORT_MASK;                                                
-
-    SPIWriteDWord (PRAM_WRITE_CMD_REG, param32_1.Val);
-
-    /*Make sure there is no previous write is pending
-    (PRAM Write Busy) bit is a 0 */
-    do
-    {			
-        param32_1.Val = SPIReadDWord (PRAM_WRITE_CMD_REG);
-
-    }while((param32_1.v[3] & PRAM_RW_BUSY_8B));
-
-    /*Write Address and Length Register (ECAT_PRAM_WR_ADDR_LEN) with the
-    starting UINT8 address and length)*/
-    param32_1.w[0] = Address;
-    param32_1.w[1] = Count;
-
-    SPIWriteDWord (PRAM_WRITE_ADDR_LEN_REG, param32_1.Val);
-
-    /*write to the EtherCAT Process RAM Write Command Register (ECAT_PRAM_WR_CMD) with the  PRAM Write Busy
-    (PRAM_WRITE_BUSY) bit set*/
-
-    param32_1.Val = PRAM_RW_BUSY_32B; /*TODO:replace with #defines*/
-
-    SPIWriteDWord (PRAM_WRITE_CMD_REG, param32_1.Val);
-		
-
-    /*Read PRAM write Data Available (PRAM_READ_AVAIL) bit is set*/
-    do
-    {	
-       param32_1.Val = SPIReadDWord (PRAM_WRITE_CMD_REG);
-
-    }while(!(param32_1.v[0] & IS_PRAM_SPACE_AVBL_MASK));
-
-    /*Check write data available count*/
-    nWrtSpcAvlCount = param32_1.v[1] & PRAM_SPACE_AVBL_COUNT_MASK;
-
-    /*Write data to Write FIFO) */ 
-    /*get the byte lenth for first read*/
-    nBytePosition = (Address & 0x03);
-
-    nlength = (4-nBytePosition) > Count ? Count:(4-nBytePosition);
-
-    param32_1.Val = 0;
-    memcpy(&param32_1.v[nBytePosition],WriteBuffer+i, nlength);
-
-    SPIWriteDWord (PRAM_WRITE_FIFO_REG,param32_1.Val);
-
-    nWrtSpcAvlCount--;
-    Count-=nlength;
-    i+=nlength;
-
-    //Auto increment mode
-    CSLOW();
-
-    //Write Command
-    SPIWriteByte(CMD_SERIAL_WRITE);
-
-    SPISendAddr(PRAM_WRITE_FIFO_REG);
-
-    while(Count)
-    {
-        nlength = Count > 4 ? 4: Count;
-        param32_1.Val = 0;
-        memcpy(&param32_1, (WriteBuffer+i), nlength);
-
-        SPIWriteBurstMode (param32_1.Val);
-        i+=nlength;
-        Count-=nlength;
-        nWrtSpcAvlCount--;
+        if ((spiStatus & spiError) != 0U)
+        {
+            error = HAL_SPI_ERROR_FLAG;
+            break;
+        }
+        if ((dmaStatus & complete) == complete &&
+            (spiStatus & (SPI_SR_FTLVL | SPI_SR_BSY)) == 0U)
+            break;
+        if (SpiDeadlineExpired(start))
+        {
+            error = HAL_SPI_ERROR_FLAG;
+            break;
+        }
     }
 
+    CLEAR_BIT(spi->CR2, SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN);
+    CLEAR_BIT(DMA2_Channel2->CCR, DMA_CCR_EN);
+    CLEAR_BIT(DMA2_Channel1->CCR, DMA_CCR_EN);
+    __DSB();
     CSHIGH();
-    return;
+    DMA2->IFCR = DMA_IFCR_CGIF1 | DMA_IFCR_CGIF2;
+    escReadTrace.spiOperation = 0U;
+
+    if (error != 0U)
+    {
+        /* Discard a partial frame and recover both SPI FIFOs before retry. */
+        __HAL_RCC_SPI3_FORCE_RESET();
+        __HAL_RCC_SPI3_RELEASE_RESET();
+        spi->CR1 = cr1;
+        spi->CR2 = cr2;
+        return SpiFault(error);
+    }
+
+    if (read)
+        memcpy(frame, received, size);
+    return 1U;
 }
 
-
-/*******************************************************************************
-* Function Name  : SPIReadDRegister
-* Description    : read reg from lan9252 pd ram
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIReadDRegister(uint8_t *ReadBuffer, uint16_t Address, uint16_t Count)
+static uint8_t ReadFrame(uint16_t address, uint8_t *payload, uint16_t size)
 {
-    if (Address >= 0x1000)
+    uint8_t frame[4U + PRAM_BURST_BYTES] = {
+        CMD_FAST_READ, (uint8_t)(address >> 8), (uint8_t)address, CMD_FAST_READ_DUMMY
+    };
+    if (!SpiTransfer(frame, 4U + size, 1U))
+        return 0U;
+    memcpy(payload, &frame[4], size);
+    return 1U;
+}
+
+static uint8_t WriteFrame(uint16_t address, const uint8_t *payload, uint16_t size)
+{
+    uint8_t frame[3U + PRAM_BURST_BYTES] = {
+        CMD_SERIAL_WRITE, (uint8_t)(address >> 8), (uint8_t)address
+    };
+    memcpy(&frame[3], payload, size);
+    return SpiTransfer(frame, 3U + size, 0U);
+}
+
+static uint8_t ReadDWord(uint16_t address, uint32_t *value)
+{
+    return ReadFrame(address, (uint8_t *)value, sizeof(*value));
+}
+
+static uint8_t WriteDWord(uint16_t address, uint32_t value)
+{
+    return WriteFrame(address, (const uint8_t *)&value, sizeof(value));
+}
+
+uint32_t SPIReadDWord(uint16_t address)
+{
+    uint32_t value = 0U;
+    (void)ReadDWord(address, &value);
+    return value;
+}
+
+void SPIWriteDWord(uint16_t address, uint32_t value)
+{
+    (void)WriteDWord(address, value);
+}
+
+static uint8_t WaitCommand(uint16_t address, uint32_t mask, uint32_t expected,
+                           uint32_t *command, uint8_t tracePramRead)
+{
+    uint32_t start = BSP_EcatTimerNow();
+    do
     {
-         SPIReadPDRamRegister(ReadBuffer, Address,Count);
+        if (!ReadDWord(address, command))
+            return 0U;
+        if (tracePramRead)
+        {
+            escReadTrace.pramCommand = *command;
+            escReadTrace.pramPolls++;
+        }
+        if ((*command & mask) == expected)
+            return 1U;
+    } while (!SpiDeadlineExpired(start));
+
+    /* Keep the register address visible to the debugger on a command timeout. */
+    return SpiFault(address);
+}
+
+static uint8_t StartCsr(uint16_t address, uint8_t size, uint8_t operation)
+{
+    uint32_t command = address | ((uint32_t)size << 16) | ((uint32_t)operation << 24);
+    return WriteDWord(ESC_CSR_CMD_REG, command) &&
+           WaitCommand(ESC_CSR_CMD_REG, PRAM_BUSY, 0U, &command, 0U);
+}
+
+static uint8_t TransferPram(uint8_t *buffer, const uint8_t *source,
+                            uint16_t address, uint16_t size)
+{
+    uint8_t read = buffer != NULL;
+    uint16_t commandRegister = read ? PRAM_READ_CMD_REG : PRAM_WRITE_CMD_REG;
+    uint16_t addressRegister = read ? PRAM_READ_ADDR_LEN_REG : PRAM_WRITE_ADDR_LEN_REG;
+    uint16_t offset = address & 3U;
+    uint32_t command;
+
+    if ((uint32_t)address + size > 0x2000U)
+        return SpiFault(address);
+    if (!WriteDWord(commandRegister, PRAM_ABORT) ||
+        !WaitCommand(commandRegister, PRAM_BUSY, 0U, &command, read) ||
+        !WriteDWord(addressRegister, address | ((uint32_t)size << 16)) ||
+        !WriteDWord(commandRegister, PRAM_BUSY))
+        return 0U;
+
+    while (size != 0U)
+    {
+        uint8_t burst[PRAM_BURST_BYTES] = {0};
+        uint16_t bytes, alignedBytes, payloadBytes;
+
+        if (!WaitCommand(commandRegister, PRAM_AVAILABLE, PRAM_AVAILABLE, &command, read))
+            return 0U;
+
+        bytes = (uint16_t)(((command & PRAM_AVAILABLE_COUNT) >> 8) * 4U);
+        if (bytes == 0U)
+            return SpiFault(commandRegister);
+        if (bytes > PRAM_BURST_BYTES)
+            bytes = PRAM_BURST_BYTES;
+        payloadBytes = size < (bytes - offset) ? size : (bytes - offset);
+        alignedBytes = (offset + payloadBytes + 3U) & ~3U;
+        if (read)
+        {
+            if (!ReadFrame(PRAM_READ_FIFO_REG, burst, alignedBytes))
+                return 0U;
+            memcpy(buffer, &burst[offset], payloadBytes);
+            buffer += payloadBytes;
+        }
+        else
+        {
+            memcpy(&burst[offset], source, payloadBytes);
+            if (!WriteFrame(PRAM_WRITE_FIFO_REG, burst, alignedBytes))
+                return 0U;
+            source += payloadBytes;
+        }
+        size -= payloadBytes;
+        offset = 0U;
+    }
+    return WaitCommand(commandRegister, PRAM_BUSY, 0U, &command, read);
+}
+
+void SPIReadDRegister(uint8_t *buffer, uint16_t address, uint16_t size)
+{
+    uint32_t value;
+    if (size == 0U)
+        return;
+    if (address >= 0x1000U)
+    {
+        escReadTrace.pramStage = 1U;
+        escReadTrace.pramAddress = address;
+        escReadTrace.pramLength = size;
+        escReadTrace.pramPolls = 0U;
+        if (TransferPram(buffer, NULL, address, size))
+        {
+            escReadTrace.pramStage = 0U;
+            escReadTrace.pramReadsDone++;
+            return;
+        }
+    }
+    else if (size <= sizeof(value) &&
+             StartCsr(address, (uint8_t)size, ESC_READ_BYTE) &&
+             ReadDWord(ESC_CSR_DATA_REG, &value))
+    {
+        memcpy(buffer, &value, size);
+        return;
+    }
+    else if (size > sizeof(value))
+    {
+        (void)SpiFault(address);
+    }
+
+    memset(buffer, 0, size);
+}
+
+void SPIWriteRegister(uint8_t *buffer, uint16_t address, uint16_t size)
+{
+    uint32_t value = 0U;
+    if (size == 0U)
+        return;
+    if (address >= 0x1000U)
+        (void)TransferPram(NULL, buffer, address, size);
+    else if (size <= sizeof(value))
+    {
+        memcpy(&value, buffer, size);
+        if (WriteDWord(ESC_CSR_DATA_REG, value))
+            (void)StartCsr(address, (uint8_t)size, ESC_WRITE_BYTE);
     }
     else
-    {
-         SPIReadRegUsingCSR(ReadBuffer, Address,Count);
-    }
+        (void)SpiFault(address);
 }
 
-/*******************************************************************************
-* Function Name  : SPIWriteRegister
-* Description    : write reg from lan9252 pd ram
-* Input          : ReadBuffer:data buf 
-									 Address：the reg address write to lan9252
-										Count:the number write to lan9252
-* Output         : none
-* Return         : none: 
-* Attention		 : None
-*******************************************************************************/
-void SPIWriteRegister( uint8_t *WriteBuffer, uint16_t Address, uint16_t Count)
-{
-   
-   if (Address >= 0x1000)
-   {
-		SPIWritePDRamRegister(WriteBuffer, Address,Count);
-   }
-   else
-   {
-		SPIWriteRegUsingCSR(WriteBuffer, Address,Count);
-   }
-    
-}
-
-
-
-/*
- * 描    述：SPIReadDWord_test
- * 功    能：读一个32数据
- * 入口参数：Address---读操作地址
- * 出口参数：读到的数据
- */ 
 unsigned long SPIReadDWord_test(unsigned short Address)
 {
-	UINT32_VAL dwResult;
-	UINT16_VAL wAddr;
-
-	wAddr.Val  = Address;
-	//Assert CS line
-	CSLOW();
-	//Write Command
-	SPIWriteByte(CMD_FAST_READ);
-    //Write Address
-	SPIWriteByte(wAddr.byte.HB);
-	SPIWriteByte(wAddr.byte.LB);
-			
-	//Dummy Byte
-	SPIWriteByte(CMD_FAST_READ_DUMMY);
-    //Read Bytes
-    dwResult.byte.LB = SPIReadByte();
-    dwResult.byte.HB = SPIReadByte();
-    dwResult.byte.UB = SPIReadByte();
-    dwResult.byte.MB = SPIReadByte();
-	
-    //De-Assert CS line
-		CSHIGH();
-		//printf("temp =  %x %x %x %x\n", dwResult.byte.LB,dwResult.byte.HB,dwResult.byte.UB, dwResult.byte.MB);
-		return dwResult.Val;
+    return SPIReadDWord(Address);
 }
-/*
- * 描    述：LAN9252_ReadID
- * 功    能：CSR读操作读LAN9252的芯片ID
- * 入口参数：无
- * 出口参数：读到的芯片ID
- */
+
 unsigned long LAN9252_ReadID(void)
 {
-	UINT8 Temp[10] = {0,0,0,0,0,0,0,0,0,0};	  
-	SPIReadRegUsingCSR(Temp, 0x0e02, 2);	    
-	return (Temp[0] | ((u32)Temp[1] << 8) |
-		((u32)Temp[2] << 16) | ((u32)Temp[3] << 24));	
+	uint8_t Temp[10] = {0,0,0,0,0,0,0,0,0,0};
+	SPIReadDRegister(Temp, 0x0e02, 2);
+	return (Temp[0] | ((uint32_t)Temp[1] << 8) |
+		((uint32_t)Temp[2] << 16) | ((uint32_t)Temp[3] << 24));
 	
 }   
 /*

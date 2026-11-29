@@ -35,8 +35,6 @@
 #define CSLOW()      SELECT_SPI
 #define CSHIGH()     DESELECT_SPI
 
-#define SPIWriteByte SPIWrite
-#define SPIReadByte() SPIRead()
 
 	// *****************************************************************************
 	// *****************************************************************************
@@ -105,7 +103,9 @@ typedef union
 /* 扩展变量 ------------------------------------------------------------------*/
 
 /* 函数声明 ------------------------------------------------------------------*/
-uint8_t WR_CMD (uint8_t cmd)       ;
+void BSP_EcatSpiInit(void);
+uint8_t BSP_EcatSpiHasFault(void);
+uint32_t BSP_EcatSpiErrorCount(void);
 void ADC_GPIO_Configuration(void);
 void ADC_Configuration(void);
 void NVIC_Configuration(void);

@@ -21,6 +21,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "bsp_spiflash.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -32,6 +33,7 @@
 #include "applInterface.h"
 #include "el9800hw.h"
 #include "cia402appl.h"
+#include "stm32g4xx_ll_cordic.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -256,7 +258,8 @@ static void MotorService(void)
     INT32 targetRpm;
     BOOL operationEnabled;
 
-    if (!CiA402_GetMotorCommand(&targetRpm, &operationEnabled) || !isCurrCalib)
+    if (BSP_EcatSpiHasFault() ||
+        !CiA402_GetMotorCommand(&targetRpm, &operationEnabled) || !isCurrCalib)
     {
         MotorStop();
         return;
@@ -338,6 +341,19 @@ int main(void)
   MX_SPI1_Init();
   MX_SPI3_Init();
   /* USER CODE BEGIN 2 */
+	//Add CODIC
+	__HAL_RCC_CORDIC_CLK_ENABLE();
+
+  LL_CORDIC_Config(CORDIC,
+                 LL_CORDIC_FUNCTION_COSINE,
+                 LL_CORDIC_PRECISION_6CYCLES,
+                 LL_CORDIC_SCALE_0,
+                 LL_CORDIC_NBWRITE_2,
+                 LL_CORDIC_NBREAD_2,
+                 LL_CORDIC_INSIZE_32BITS,
+                 LL_CORDIC_OUTSIZE_32BITS);
+  //Add CODIC
+  BSP_EcatSpiInit();
   __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
 	HAL_UART_Receive_DMA(&huart1, (uint8_t*)receive_buff, 255); 
 	Vofa_Init(&Vofa_packet);

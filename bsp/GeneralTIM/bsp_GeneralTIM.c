@@ -1,5 +1,20 @@
 #include "bsp_GeneralTIM.h"
 
+static volatile uint32_t ecatTimerBase;
+
+uint32_t BSP_EcatTimerElapsed(void)
+{
+    /* Read the baseline first: this function is also used from the PDI path. */
+    uint32_t base = ecatTimerBase;
+    return BSP_EcatTimerNow() - base;
+}
+
+void BSP_EcatTimerClearElapsed(void)
+{
+    /* Leave TIM2 free-running for concurrent SPI and Sync Manager deadlines. */
+    ecatTimerBase = BSP_EcatTimerNow();
+}
+
 HAL_StatusTypeDef BSP_EcatTimerStart(void)
 {
     static TIM_HandleTypeDef timer;
@@ -23,5 +38,6 @@ HAL_StatusTypeDef BSP_EcatTimerStart(void)
 
     __HAL_TIM_DISABLE_IT(&timer, TIM_IT_UPDATE);
     __HAL_TIM_SET_COUNTER(&timer, 0U);
+    ecatTimerBase = 0U;
     return HAL_TIM_Base_Start(&timer);
 }

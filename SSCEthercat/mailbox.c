@@ -309,9 +309,11 @@ UINT16 MBX_StartMailboxHandler(void)
 
     /* enable the receive mailbox sync manager channel */
 /*ECATCHANGE_START(V5.11) HW1*/
-    EnableSyncManChannel(MAILBOX_WRITE);
-    /* enable the send mailbox sync manager channel */
-    EnableSyncManChannel(MAILBOX_READ);
+    if (EnableSyncManChannel(MAILBOX_WRITE) != 0U ||
+        EnableSyncManChannel(MAILBOX_READ) != 0U)
+    {
+        return ALSTATUSCODE_INVALIDSMCFG;
+    }
 /*ECATCHANGE_END(V5.11) HW1*/
 
 /* ECATCHANGE_START(V5.11) MBX2*/
@@ -584,12 +586,14 @@ void MBX_MailboxRepeatReq(void)
         {
             /* mailbox is full, take the buffer off */
 /*ECATCHANGE_START(V5.11) HW1*/
-            DisableSyncManChannel(MAILBOX_READ);
+            if (DisableSyncManChannel(MAILBOX_READ) != 0U ||
+                EnableSyncManChannel(MAILBOX_READ) != 0U)
+            {
+                return;
+            }
 
             /* store the buffer to be sent next */
             psStoreMbx = psReadMbx;
-            /* enable the mailbox again */
-            EnableSyncManChannel(MAILBOX_READ);
 /*ECATCHANGE_END(V5.11) HW1*/
 
             /* HBu 15.02.06: flag has to be reset otherwise the mailbox service

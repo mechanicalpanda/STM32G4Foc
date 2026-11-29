@@ -93,11 +93,11 @@ V5.01 : Start file change log
 
 
 #ifndef HW_GetTimer
-#define HW_GetTimer() (TIM2->CNT)
+#define HW_GetTimer() BSP_EcatTimerElapsed()
 #endif
 
 #ifndef HW_ClearTimer
-#define HW_ClearTimer() (TIM2->CNT = 0U)
+#define HW_ClearTimer() BSP_EcatTimerClearElapsed()
 #endif
 
 

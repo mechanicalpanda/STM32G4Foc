@@ -4,6 +4,8 @@
 #include "FOC.h"
 #include <math.h>
 #include "PLL.h"
+#include <stdint.h>
+#include "stm32g4xx_ll_cordic.h"
 /* Defined by CubeMX in main.c (or adc.c/tim.c in split-file projects). */
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -95,8 +97,55 @@ PI_Controller current_speed_pid = {
 //    .output = 0.0
 };
 
+//static void CurrentLoopSinCos(float angle, float *sin_theta, float *cos_theta)
+//{
+//    const float pi = 0.5f * _2PI;
+//    const float q31_scale = 2147483648.0f;
 
+//    if (angle >= pi)
+//    {
+//        angle -= _2PI;
+//    }
 
+//    /* CORDIC encodes angle / pi in signed Q1.31. */
+//    const float scaled = angle * (q31_scale / pi);
+//    int32_t angle_q31;
+//    if (scaled >= q31_scale)
+//    {
+//        angle_q31 = INT32_MAX;
+//    }
+//    else if (scaled <= -q31_scale)
+//    {
+//        angle_q31 = INT32_MIN;
+//    }
+//    else
+//    {
+//        angle_q31 = (int32_t)scaled;
+//    }
+
+//    LL_CORDIC_WriteData(CORDIC, (uint32_t)angle_q31);
+//    LL_CORDIC_WriteData(CORDIC, (uint32_t)INT32_MAX);
+
+//    const int32_t cos_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
+//    const int32_t sin_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
+
+//    *cos_theta = (float)cos_q31 * (1.0f / q31_scale);
+//    *sin_theta = (float)sin_q31 * (1.0f / q31_scale);
+//}
+static void CurrentLoopSinCos(int32_t angle_q31,
+                              float *sin_theta, float *cos_theta)
+{
+    const float q31_to_float = 1.0f / 2147483648.0f;
+
+    LL_CORDIC_WriteData(CORDIC, (uint32_t)angle_q31);
+    LL_CORDIC_WriteData(CORDIC, (uint32_t)INT32_MAX);
+
+    const int32_t cos_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
+    const int32_t sin_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
+
+    *cos_theta = (float)cos_q31 * q31_to_float;
+    *sin_theta = (float)sin_q31 * q31_to_float;
+}
 /*
  * 初始化为某个稳态输入值。
  * 传入首次采样值，可避免启动时从零上升的过渡过程。
@@ -330,46 +379,31 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     if (hadc->Instance == ADC1)
     {
 			
-			 HAL_GPIO_TogglePin(LED0_GPIO_Port,LED0_Pin);
-			
-//			 adc_raw_0[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_1);
-//			 adc_raw_1[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_2);
-//			 adc_raw_2[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_3);
-//			
-//			 adc_raw_res[0] =  (adc_raw_0[0] +  adc_raw_0[1] +  adc_raw_0[2]) / 3;
-//       adc_raw_res[1] =  (adc_raw_1[0] +  adc_raw_1[1] +  adc_raw_1[2]) / 3;
-//       adc_raw_res[2] =  (adc_raw_2[0] +  adc_raw_2[1] +  adc_raw_2[2]) / 3;
-//			 
-//			adc_raw_0[2] = adc_raw_0[1];
-//			adc_raw_0[1] = adc_raw_0[0];
-//			
-//			adc_raw_1[2] = adc_raw_1[1];
-//			adc_raw_1[1] = adc_raw_1[0];
-//			
-//			adc_raw_2[2] = adc_raw_2[1];
-//			adc_raw_2[1] = adc_raw_2[0];
-			
+			 //HAL_GPIO_TogglePin(LED0_GPIO_Port,LED0_Pin);
 			 adc_raw_res[0] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_1);
 			 adc_raw_res[1] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_2);
 			 adc_raw_res[2] = (uint16_t)HAL_ADCEx_InjectedGetValue(hadc, ADC_INJECTED_RANK_3);
 			 
-            const bool speedSampleDue = (++speed_Div_count >= 8);
-            if (speedSampleDue)
-            {
-                speed_Div_count = 0;
-                enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
-                speed_count = enc - enc_last;
-                if (speed_count > 0 && __HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
-                    speed_count -= ELEC_COUNT;
-                if (speed_count < 0 && !__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
-                    speed_count += ELEC_COUNT;
-                enc_last = enc;
+      const bool speedSampleDue = (++speed_Div_count >= 8);
+			
+			if (speedSampleDue)
+			{
+					speed_Div_count = 0;
+					enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
+					speed_count = enc - enc_last;
+				
+					if (speed_count > 0 && __HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+							speed_count -= ELEC_COUNT;
+					if (speed_count < 0 && !__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+							speed_count += ELEC_COUNT;
+					
+					enc_last = enc;
 
-                EncoderPLL_Update(&encoder_pll, enc);
-                speed_count_tick = EncoderPLL_GetCountPerTick(&encoder_pll);
-                speed_after_filter = speed_count_tick;
-                motor_actual_speed_rpm = (int32_t)(encoder_pll.speed * (60.0f / ENC_PLL_CPR));
-            }
+					EncoderPLL_Update(&encoder_pll, enc);
+					speed_count_tick = EncoderPLL_GetCountPerTick(&encoder_pll);
+					speed_after_filter = speed_count_tick;
+					motor_actual_speed_rpm = (int32_t)(encoder_pll.speed * (60.0f / ENC_PLL_CPR));
+			}
 
 			if(isCurrCalib == false)
 			{
@@ -378,8 +412,7 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 					 isCurrCalib = true;
 					 curr_offset_a = adc0sum / ADCSUMCOUNT;
 					 curr_offset_b = adc1sum / ADCSUMCOUNT;
-					 curr_offset_c = adc2sum / ADCSUMCOUNT;
-					 
+					 curr_offset_c = adc2sum / ADCSUMCOUNT;				 
 				 }
 				 adc0sum +=  adc_raw_res[0];
 				 adc1sum +=  adc_raw_res[1];
@@ -389,24 +422,61 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			else
 			{
 			
-            if (!motor_control_active)
-            {
-                Iq_trg = 0.0f;
-                current_speed_pid.integral = 0.0f;
-                current_speed_pid.output = 0.0f;
-                PI_Cur_d.integral = 0.0f;
-                PI_Cur_d.output = 0.0f;
-                PI_Cur_q.integral = 0.0f;
-                PI_Cur_q.output = 0.0f;
-                speed_count_last = speed_after_filter;
-                speed_count_last_last = speed_after_filter;
-                return;
-            }
+				if (!motor_control_active)
+				{
+						Iq_trg = 0.0f;
+						current_speed_pid.integral = 0.0f;
+						current_speed_pid.output = 0.0f;
+						PI_Cur_d.integral = 0.0f;
+						PI_Cur_d.output = 0.0f;
+						PI_Cur_q.integral = 0.0f;
+						PI_Cur_q.output = 0.0f;
+						speed_count_last = speed_after_filter;
+						speed_count_last_last = speed_after_filter;
+						return;
+				}
 
-			count_test++;
-		
-			Angle = _normalizeAngle(((int32_t)__HAL_TIM_GET_COUNTER(&htim3) -
-                                     (int32_t)motor_encoder_zero) * (POLEPAIR * _2PI / ELEC_COUNT));
+			count_test++;	
+			//Angle = _normalizeAngle(((int32_t)__HAL_TIM_GET_COUNTER(&htim3) - (int32_t)motor_encoder_zero) * (POLEPAIR * _2PI / ELEC_COUNT));
+			enum {
+					ELEC_PERIOD_COUNTS = ELEC_COUNT / POLEPAIR,
+					ELEC_HALF_PERIOD_COUNTS = ELEC_PERIOD_COUNTS / 2
+			};
+
+			const int32_t relative_count =
+					(int32_t)__HAL_TIM_GET_COUNTER(&htim3) - (int32_t)motor_encoder_zero;
+
+			int32_t phase_count = relative_count % ELEC_PERIOD_COUNTS;
+			if (phase_count < 0)
+			{
+					phase_count += ELEC_PERIOD_COUNTS;
+			}
+
+			Angle = (float)phase_count * (_2PI / ELEC_PERIOD_COUNTS);
+
+			int32_t signed_phase = phase_count;
+			if (signed_phase >= ELEC_HALF_PERIOD_COUNTS)
+			{
+					signed_phase -= ELEC_PERIOD_COUNTS;
+			}
+
+			const int32_t angle_q31 =
+					(signed_phase == -ELEC_HALF_PERIOD_COUNTS)
+							? INT32_MIN
+							: (int32_t)((float)signed_phase *
+													(2147483648.0f / ELEC_HALF_PERIOD_COUNTS));
+
+			float sin_theta;
+			float cos_theta;
+			CurrentLoopSinCos(angle_q31, &sin_theta, &cos_theta);
+				
+		 //float sin_theta = arm_sin_f32(Angle);
+     //float cos_theta = arm_cos_f32(Angle);		
+				
+//	   float sin_theta = 0;
+//     float cos_theta = 0;
+//				
+//		 CurrentLoopSinCos(Angle, &sin_theta, &cos_theta);
 			 
 #ifdef 		DYN_ADC_SAMPL	
 			if(AdcInjectSel == ADCINVALDE)
@@ -415,19 +485,19 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			}
 			else if(AdcInjectSel == THREESAMPLE)
 		  {
-      current.a = -(adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
-		  current.b = -(adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
-	    current.c = -(adc_raw_res[2] - curr_offset_c) * ADCbitCurrent;
+				current.a = -(adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
+				current.b = -(adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
+				current.c = -(adc_raw_res[2] - curr_offset_c) * ADCbitCurrent;
 			}
       else if(AdcInjectSel == TWOSAMPLE)		
 			{		
 				
-			current.a = -(adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
-		  current.b = -(adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
-	    current.c = -(adc_raw_res[2] - curr_offset_c) * ADCbitCurrent;
+				current.a = -(adc_raw_res[0] - curr_offset_a) * ADCbitCurrent;
+				current.b = -(adc_raw_res[1] - curr_offset_b) * ADCbitCurrent;
+				current.c = -(adc_raw_res[2] - curr_offset_c) * ADCbitCurrent;
         
-				switch (sector_sample)
-				{					
+			 switch (sector_sample)
+			 {					
 				case SECTOR_1: // 扇区1 重构A
 			  case SECTOR_6: // 扇区6
 				current.a = -(current.b+current.c);	
@@ -458,18 +528,15 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     Park_out = Park_Transform(Clarke_out, _normalizeAngle(testang)); 		
     testang = testang + 0.005;		 
 #else
-    Park_out = Park_Transform(Clarke_out, Angle); 		 
+    //Park_out = Park_Transform(Clarke_out, Angle); 		 
+			Park_out = Park_Transform_PreCal(Clarke_out,sin_theta,cos_theta);
 #endif		 
 	
-        if (speedSampleDue)
-        {
-            Iq_trg = PI_Update_Speed(&current_speed_pid, motor_speed_reference,
-                                     speed_after_filter, speed_count_last,
-                                     speed_count_last_last, Kd_Speed, speed_after_filter);
-
-			speed_count_last_last = speed_count_last;
-			speed_count_last = speed_after_filter;
-			
+		if (speedSampleDue)
+		{
+				Iq_trg = PI_Update_Speed(&current_speed_pid, motor_speed_reference,speed_after_filter, speed_count_last,speed_count_last_last, Kd_Speed, speed_after_filter);
+				speed_count_last_last = speed_count_last;
+				speed_count_last = speed_after_filter;	
 		}
 		
 		vd_pi = PI_Update(&PI_Cur_d, Id_trg, Park_out.d);
@@ -502,7 +569,8 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 #ifdef OPENLOOP		 		
 		setPhaseVoltage(0.0, 0.8, testang);
 #else
-		setPhaseVoltage(vq, vd, Angle); //normal
+		//setPhaseVoltage(vq, vd, Angle); //normal
+		setPhaseVoltagePrecal(vq, vd,sin_theta,cos_theta);
 #endif
 	   }
     }
@@ -761,7 +829,7 @@ HAL_StatusTypeDef TIM1_ThreePhase_Init(void)
     {
         status = HAL_TIM_PWM_ConfigChannel(&htim1, &oc, channels[i]);
         if (status != HAL_OK) return status;
-        __HAL_TIM_ENABLE_OCxPRELOAD(&htim1, channels[i]);
+            __HAL_TIM_ENABLE_OCxPRELOAD(&htim1, channels[i]);
     }
 
     bd.OffStateRunMode = TIM_OSSR_ENABLE;

@@ -179,6 +179,11 @@ UINT8 HW_Init(void)
 {
     UINT32 mask = 0x0093U;
 
+    if (BSP_EcatTimerStart() != HAL_OK)
+    {
+        return 1U;
+    }
+
     /* main.c already initializes SPI3 and releases the LAN9252 reset. */
     if (SPIReadDWord(BYTE_TEST_ADDR) != BYTE_TEST_VALUE)
     {
@@ -195,11 +200,6 @@ UINT8 HW_Init(void)
 
     mask = 0U;
     HW_EscWriteDWord(mask, ESC_AL_EVENTMASK_OFFSET);
-
-    if (BSP_EcatTimerStart() != HAL_OK)
-    {
-        return 1U;
-    }
 
 #if AL_EVENT_ENABLED
     EXTI8_Configuration();
@@ -495,7 +495,12 @@ void HW_EscWriteIsr( MEM_ADDR *pData, UINT16 Address, UINT16 Len )
 #if INTERRUPTS_SUPPORTED
 volatile uint32_t escPdiEntries;
 volatile uint32_t escPdiExits;
-static volatile uint8_t escPdiPending;
+#if DC_SUPPORTED
+volatile uint32_t escSync0MaxCycles;
+#endif
+#if AL_EVENT_ENABLED
+volatile uint32_t escPdiIrqMaxCycles;
+#endif
 
 void EXTI9_5_IRQHandler(void)
 {
@@ -508,19 +513,22 @@ void EXTI9_5_IRQHandler(void)
 #endif
 }
 
-/* Process at most one PDI event per loop so mailbox and AL work can run between events. */
+/* A held-low IRQ may have pending ESC work even without a new falling edge. */
 void HW_EscServicePdi(void)
 {
 #if AL_EVENT_ENABLED
-    if (escPdiPending == 0U && HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_8) == GPIO_PIN_SET)
-    {
+    if (HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_8) == GPIO_PIN_SET)
         return;
-    }
 
     uint32_t irqWasEnabled = EscSpiLock();
-    escPdiPending = 0U;
-    PDI_Isr();
-    escPdiExits++;
+
+    /* Recheck the pin after masking EXTI. Let a pending edge run in the ISR. */
+    if ((irqWasEnabled == 0U || __HAL_GPIO_EXTI_GET_IT(GPIO_PIN_8) == 0U) &&
+        HAL_GPIO_ReadPin(GPIOE, GPIO_PIN_8) == GPIO_PIN_RESET)
+    {
+        PDI_Isr();
+        escPdiExits++;
+    }
     EscSpiUnlock(irqWasEnabled);
 #endif
 }
@@ -530,15 +538,24 @@ void HW_EscExtiCallback(UINT16 gpioPin)
 #if AL_EVENT_ENABLED
     if (gpioPin == GPIO_PIN_8)
     {
+        uint32_t start = DWT->CYCCNT;
         escPdiEntries++;
-        escPdiPending = 1U;
+        PDI_Isr();
+        escPdiExits++;
+        uint32_t elapsed = DWT->CYCCNT - start;
+        if (elapsed > escPdiIrqMaxCycles)
+            escPdiIrqMaxCycles = elapsed;
         return;
     }
 #endif
 #if DC_SUPPORTED
     if (gpioPin == GPIO_PIN_6)
     {
+        uint32_t start = DWT->CYCCNT;
         Sync0_Isr();
+        uint32_t elapsed = DWT->CYCCNT - start;
+        if (elapsed > escSync0MaxCycles)
+            escSync0MaxCycles = elapsed;
         return;
     }
 

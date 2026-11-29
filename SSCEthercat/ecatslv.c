@@ -190,6 +190,7 @@ V4.00 ECAT 7: The return values for the AL-StatusCode were changed to UINT16
 
 
 #include "cia402appl.h"
+#include "bsp_spiflash.h"
 
 /*--------------------------------------------------------------------------------------
 ------
@@ -203,6 +204,9 @@ V4.00 ECAT 7: The return values for the AL-StatusCode were changed to UINT16
 ------    local variables and constants
 ------
 -----------------------------------------------------------------------------------------*/
+/* Keep a failed Sync Manager transition visible until the controller restarts. */
+static UINT16 syncManAccessFault;
+
 UINT16    u16ALEventMask;                      // Value which will be written to the 0x204 register (AL event mask) during the state transition PreOP to SafeOP
 
 /*Dummy variable to trigger read or writes events in the ESC*/
@@ -317,47 +321,45 @@ TSYNCMAN ESCMEM * GetSyncMan( UINT8 channel )
 /**
  \param     channel        Sync Manager channel
 
- \brief    This function disables a Sync Manager channel
+ \brief    Request and confirm the PDI disable bit for a Sync Manager channel
 *////////////////////////////////////////////////////////////////////////////////////////
-void DisableSyncManChannel(UINT8 channel)
+static UINT16 SetSyncManChannel(UINT8 channel, UINT16 requested)
 {
-    UINT16 Offset;
-    //The register 0x806 is only readable from PDI => writing 0 is valid
-    VARVOLATILE UINT16 smStatus = SM_SETTING_PDI_DISABLE;
-    Offset = (ESC_SYNCMAN_ACTIVE_OFFSET + (SIZEOF_SM_REGISTER*channel));
+    UINT16 offset = ESC_SYNCMAN_ACTIVE_OFFSET + (SIZEOF_SM_REGISTER * channel);
+    UINT16 status;
+    UINT32 start = BSP_EcatTimerNow();
+    UINT32 spiErrors = BSP_EcatSpiErrorCount();
 
-
-    HW_EscWriteWord(smStatus,Offset);
-    
-    /*wait until SyncManager is disabled*/
-    do
+    HW_EscWriteWord(requested, offset);
+    if (BSP_EcatSpiErrorCount() == spiErrors)
     {
-        HW_EscReadWord(smStatus, Offset);
-    }while(!(smStatus & SM_SETTING_PDI_DISABLE));
+        do
+        {
+            HW_EscReadWord(status, offset);
+            if (BSP_EcatSpiErrorCount() != spiErrors)
+                break;
+            if ((status & SM_SETTING_PDI_DISABLE) == requested)
+                return ALSTATUSCODE_NOERROR;
+        } while ((UINT32)(BSP_EcatTimerNow() - start) < BSP_ECAT_TIMER_TICKS_PER_MS);
+    }
+
+    bEcatFirstOutputsReceived = FALSE;
+    bEcatOutputUpdateRunning = FALSE;
+    syncManAccessFault = ALSTATUSCODE_INVALIDSMCFG;
+    return syncManAccessFault;
 }
 
-/////////////////////////////////////////////////////////////////////////////////////////
-/**
- \param     channel        Sync Manager channel
-
- \brief    This function enables a Sync Manager channel
-*////////////////////////////////////////////////////////////////////////////////////////
-void EnableSyncManChannel(UINT8 channel)
+UINT16 DisableSyncManChannel(UINT8 channel)
 {
-    UINT16 Offset;
-    //The register 0x806 is only readable from PDI => writing 0 is valid
-    VARVOLATILE UINT16 smStatus = 0x0000;
-    Offset = (ESC_SYNCMAN_ACTIVE_OFFSET + (SIZEOF_SM_REGISTER*channel));
+    return SetSyncManChannel(channel, SM_SETTING_PDI_DISABLE);
+}
 
+UINT16 EnableSyncManChannel(UINT8 channel)
+{
+    if (syncManAccessFault != 0U)
+        return syncManAccessFault;
 
-    HW_EscWriteWord(smStatus,Offset);
-    
-    /*wait until SyncManager is enabled*/
-    do
-    {
-        HW_EscReadWord(smStatus,Offset);
-
-    }while((smStatus & SM_SETTING_PDI_DISABLE));
+    return SetSyncManChannel(channel, 0U);
 }
 /*ECATCHANGE_END(V5.11) HW1*/
 
@@ -1158,18 +1160,10 @@ UINT16 StartInputHandler(void)
 
 
 
-    if(nPdOutputSize > 0)
+    if ((nPdOutputSize > 0 && EnableSyncManChannel(PROCESS_DATA_OUT) != 0U) ||
+        (nPdInputSize > 0 && EnableSyncManChannel(PROCESS_DATA_IN) != 0U))
     {
-/*ECATCHANGE_START(V5.11) HW1*/
-        EnableSyncManChannel(PROCESS_DATA_OUT);
-/*ECATCHANGE_END(V5.11) HW1*/
-    }
-
-    if(nPdInputSize > 0)
-    {
-/*ECATCHANGE_START(V5.11) HW1*/
-        EnableSyncManChannel(PROCESS_DATA_IN);
-/*ECATCHANGE_END(V5.11) HW1*/
+        return syncManAccessFault;
     }
 
     /*write initial input data*/
@@ -1315,7 +1309,18 @@ void BackToInitTransition(void)
 *////////////////////////////////////////////////////////////////////////////////////////
 void SetALStatus(UINT8 alStatus, UINT16 alStatusCode)
 {
-    UINT16 Value = alStatusCode;
+    UINT16 Value;
+
+    if (syncManAccessFault != 0U)
+    {
+        StopOutputHandler();
+        bEcatWaitForAlControlRes = FALSE;
+        if ((alStatus & STATE_MASK) == STATE_OP)
+            alStatus = STATE_SAFEOP;
+        alStatus |= STATE_CHANGE;
+        alStatusCode = syncManAccessFault;
+    }
+    Value = alStatusCode;
 
     /*update global status variable if required*/
     if(nAlStatus != alStatus)
@@ -1361,6 +1366,13 @@ void AL_ControlInd(UINT8 alControl, UINT16 alStatusCode)
     UINT16        result = 0;
     UINT8            bErrAck = 0;
     UINT8         stateTrans;
+    if (syncManAccessFault != 0U && (alControl & STATE_MASK) != STATE_INIT)
+    {
+        bEcatWaitForAlControlRes = FALSE;
+        SetALStatus(nAlStatus, syncManAccessFault);
+        return;
+    }
+
     /*deactivate ESM timeout counter*/
     EsmTimeoutCounter = -1;
     bApplEsmPending = TRUE;
@@ -2385,8 +2397,12 @@ void ECAT_Main(void)
     UINT16 EscAlControl = 0x0000;
     UINT16 sm1Activate = SM_SETTING_ENABLE_VALUE;
 
+    if (syncManAccessFault != 0U && (nAlStatus & STATE_CHANGE) == 0U)
+        SetALStatus(nAlStatus, syncManAccessFault);
+
     /* check if services are stored in the mailbox */
-    MBX_Main();
+    if (syncManAccessFault == 0U)
+        MBX_Main();
 
 
     if ( bMbxRunning )
@@ -2433,6 +2449,9 @@ void ECAT_Main(void)
     {
         AL_ControlRes();
     }
+    if (syncManAccessFault != 0U)
+        return;
+
     /*The order of mailbox event processing was changed to prevent race condition errors.
         The SM1 activate Byte (Register 0x80E) was read before reading AL Event register.
         1. Handle Mailbox Read event
@@ -2469,6 +2488,12 @@ void ECAT_Main(void)
             /* Repeat Bit (Bit 1) has toggled, there is a repeat request, in MBX_MailboxRepeatReq the correct
                response will put in the send mailbox again */
             MBX_MailboxRepeatReq();
+            if (syncManAccessFault != 0U)
+            {
+                ENABLE_MBX_INT;
+                SetALStatus(nAlStatus, syncManAccessFault);
+                return;
+            }
             /* acknowledge the repeat request after the send mailbox was updated by writing the Repeat Bit
                in the Repeat Ack Bit (Bit 1) of the PDI Ctrl-Byte of SM 1 (Register 0x80F) */
             if(bMbxRepeatToggle)

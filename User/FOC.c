@@ -310,6 +310,198 @@ uint16_t setPhaseVoltage(float Uq, float Ud, float angle_el)
 	return 1;
 }
 
+uint16_t setPhaseVoltagePrecal(float Uq, float Ud, float sin_theta, float cos_theta)
+{
+	static float Ts = 1.0f;
+	float Ta, Tb, Tc;
+	float t1, t2, t3, t4, t5, t6, t7;
+	float sum, k_svpwm;
+
+	//angle_el = _normalizeAngle(angle_el);
+  
+	// Park逆变换
+	float U_alpha = -Uq * sin_theta + Ud * cos_theta;
+	float U_beta = Uq * cos_theta + Ud * sin_theta;
+	
+	//test_angle_el = angle_el;
+  test_U_alpha = U_alpha;
+  test_U_beta = U_beta;
+
+	// 扇区判断
+	float K = sqrt3 * Ts / Udc; // SVPWM调制比
+	float u1 = U_beta * K;
+	float u2 = (0.8660254f * U_alpha - 0.5f * U_beta) * K; // sqrt(3)/2 = 0.8660254
+	float u3 = (-0.8660254f * U_alpha - 0.5f * U_beta) * K;
+
+	uint8_t sector = (u1 > 0.0f) + ((u2 > 0.0f) << 1) + ((u3 > 0.0f) << 2); // sector = A + 2B + 4C
+
+	// 非零矢量和零矢量作用时间的计算
+	switch (sector)
+	{
+	case SECTOR_1: // 扇区1
+		t4 = u2;
+		t6 = u1;
+		sum = t4 + t6;
+		if (sum > Ts) // 过调制处理
+		{
+			k_svpwm = Ts / sum;
+			t4 *= k_svpwm;
+			t6 *= k_svpwm;
+		}
+		t7 = (Ts - t4 - t6) / 2.0f;
+		Ta = t4 + t6 + t7;
+		Tb = t6 + t7;
+		Tc = t7;
+		break;
+	case SECTOR_2: // 扇区2
+		t2 = -u2;
+		t6 = -u3;
+		sum = t2 + t6;
+		if (sum > Ts)
+		{
+			k_svpwm = Ts / sum;
+			t2 *= k_svpwm;
+			t6 *= k_svpwm;
+		}
+		t7 = (Ts - t2 - t6) / 2.0f;
+		Ta = t6 + t7;
+		Tb = t2 + t6 + t7;
+		Tc = t7;
+		break;
+	case SECTOR_3: // 扇区3
+		t2 = u1;
+		t3 = u3;
+		sum = t2 + t3;
+		if (sum > Ts)
+		{
+			k_svpwm = Ts / sum;
+			t2 *= k_svpwm;
+			t3 *= k_svpwm;
+		}
+		t7 = (Ts - t2 - t3) / 2.0f;
+		Ta = t7;
+		Tb = t2 + t3 + t7;
+		Tc = t3 + t7;
+		break;
+	case SECTOR_4: // 扇区4
+		t1 = -u1;
+		t3 = -u2;
+		sum = t1 + t3;
+		if (sum > Ts)
+		{
+			k_svpwm = Ts / sum;
+			t1 *= k_svpwm;
+			t3 *= k_svpwm;
+		}
+		t7 = (Ts - t1 - t3) / 2.0f;
+		Ta = t7;
+		Tb = t3 + t7;
+		Tc = t1 + t3 + t7;
+		break;
+	case SECTOR_5: // 扇区5
+		t1 = u3;
+		t5 = u2;
+		sum = t1 + t5;
+		if (sum > Ts)
+		{
+			k_svpwm = Ts / sum;
+			t1 *= k_svpwm;
+			t5 *= k_svpwm;
+		}
+		t7 = (Ts - t1 - t5) / 2.0f;
+		Ta = t5 + t7;
+		Tb = t7;
+		Tc = t1 + t5 + t7;
+		break;
+	case SECTOR_6: // 扇区6
+		t4 = -u3;
+		t5 = -u1;
+		sum = t4 + t5;
+		if (sum > Ts)
+		{
+			k_svpwm = Ts / sum;
+			t4 *= k_svpwm;
+			t5 *= k_svpwm;
+		}
+		t7 = (Ts - t4 - t5) / 2.0f;
+		Ta = t4 + t5 + t7;
+		Tb = t7;
+		Tc = t5 + t7;
+		break;
+	default:
+		Ta = 0.5f;
+		Tb = 0.5f;
+		Tc = 0.5f;
+		break;
+	}
+	
+//	if(current.a > 0.0)
+//	{
+//		
+//	}
+	
+//  svpwm_pars.Ta = Ta + getcomp(current.a);
+//	svpwm_pars.Tb = Tb + getcomp(current.b);
+//	svpwm_pars.Tc = Tc + getcomp(current.c);
+	
+	svpwm_pars.Ta = Ta;
+	svpwm_pars.Tb = Tb;
+	svpwm_pars.Tc = Tc;
+	//printf("[Ta,Tb,Tc]:%f,%f,%f\r\n", Ta, Tb, Tc);
+	Set_PWM(Ta, Tb, Tc); // 输出三路PWM，驱动无刷电机转动
+  
+	// Start Adc SamplePoint Calc
+	
+	uint16_t TaInt = (1.0f - Ta) * PWM_ARR;
+	uint16_t TbInt = (1.0f - Tb) * PWM_ARR;
+	uint16_t TcInt = (1.0f - Tc) * PWM_ARR;
+	
+	uint16_t Tmin = TaInt;
+	uint16_t Tmid = TbInt;
+	uint16_t Tmax = TcInt;
+	
+	if((TaInt >= AdcSampleTime)&&(TbInt >= AdcSampleTime)&&(TcInt >= AdcSampleTime)) //可以在中间进行采样， 三相电流不用重构
+	{
+		
+	}
+	
+	Sort3(&Tmin, &Tmid, &Tmax);
+	isReSampleAdc = false;
+	 
+	 
+	if(Tmin >= AdcSampleTime) //可以在中点进行采样
+	{
+		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, PWM_ARR-1);
+		  AdcInjectSel = THREESAMPLE;
+	}
+	else if((Tmin * 2 >= (AdcSampleTime + DeathTime + AdcNoiseTime))&& (Tmin  < AdcSampleTime)) //还在中间进行采样，但是采样点不在中间位置
+	{
+		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, PWM_ARR - Tmin + DeathTime + AdcNoiseTime);
+		 AdcInjectSel = THREESAMPLE;
+	}
+	else if((Tmin*2 < (AdcSampleTime + DeathTime + AdcNoiseTime))&&((Tmid - Tmin)>=(AdcSampleTime + DeathTime + AdcNoiseTime))) //采样点移动到中间PWM外部
+	{
+		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, PWM_ARR - Tmid + DeathTime + AdcNoiseTime);
+		  sector_sample = sector; //保留相位信息，用于确认电流采样
+		  isReSampleAdc = true;
+		  AdcInjectSel = TWOSAMPLE;
+	}
+	else if((Tmin*2 < (AdcSampleTime + DeathTime + AdcNoiseTime))&&((Tmax - Tmid)>=(AdcSampleTime + DeathTime + AdcNoiseTime))) //采样点移动到中间PWM外部
+	{
+		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, PWM_ARR - Tmax + DeathTime + AdcNoiseTime);
+		  sector_sample = sector; //保留相位信息，用于确认电流采样
+		  isReSampleAdc = true;
+		  AdcInjectSel = TWOSAMPLE_1;
+	}
+	else //无法采样相电流，需要处理
+	{
+		   AdcInjectSel = ADCINVALDE;
+	}
+		   
+
+	return 1;
+}
+
 Clarke_t Clarke_Transform(ThreePhase_t current) 
  {
     Clarke_t clarke;
@@ -324,6 +516,15 @@ Park_t Park_Transform(Clarke_t clarke, float theta) {
     Park_t park;
     float sin_theta = arm_sin_f32(theta);
     float cos_theta = arm_cos_f32(theta);
+    park.d = clarke.alpha * cos_theta + clarke.beta * sin_theta;
+    park.q = -clarke.alpha * sin_theta + clarke.beta * cos_theta;
+    return park;
+}
+
+Park_t Park_Transform_PreCal(Clarke_t clarke, float sin_theta, float cos_theta) {
+    Park_t park;
+//    float sin_theta = arm_sin_f32(theta);
+//    float cos_theta = arm_cos_f32(theta);
     park.d = clarke.alpha * cos_theta + clarke.beta * sin_theta;
     park.q = -clarke.alpha * sin_theta + clarke.beta * cos_theta;
     return park;

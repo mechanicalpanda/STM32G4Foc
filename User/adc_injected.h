@@ -84,12 +84,12 @@ void TIM1_ThreePhase_DebugRead(void);
 #define CURRLOOPFREQ 1000
 #define SPEED_LOOP_COUNT (3800 * ELEC_COUNT / 60 / CURRLOOPFREQ)
 
-#define MOTOR_R 0.235
-#define MOTOR_L 0.00027
+#define MOTOR_R 0.235f
+#define MOTOR_L 0.00027f
 #define CUR_LOOP_BW_Hz 600
-#define KP_cur (MOTOR_L * CUR_LOOP_BW_Hz * 2 * 3.1415926)
-#define KI_cur (MOTOR_R * CUR_LOOP_BW_Hz * 2 * 3.1415926)
-#define Ts_Cur     0.0000625
+#define KP_cur (MOTOR_L * CUR_LOOP_BW_Hz * 2 * 3.1415926f)
+#define KI_cur (MOTOR_R * CUR_LOOP_BW_Hz * 2 * 3.1415926f)
+#define Ts_Cur     0.0000625f
 
 extern void LPF2_Init(LPF2_t *f, float initial_value);
 typedef struct {
@@ -110,7 +110,7 @@ typedef struct
 
 void VoltageLPF_Init(VoltageLPF_t *f,float vd_initial,float vq_initial);
 extern VoltageLPF_t voltage_filter;
-#define VoltRatio 0.95
+#define VoltRatio 0.95f
 
 #define Umax (VoltRatio * Udc / sqrt3)
 
