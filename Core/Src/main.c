@@ -141,7 +141,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 		case GPIO_PIN_14:
 			break;
 		default:
+#if !IOEXT_STANDALONE_TIMING_TEST
 			HW_EscExtiCallback(GPIO_Pin);
+#endif
 			break;
 	}
 		
@@ -212,6 +214,11 @@ volatile HAL_StatusTypeDef pram_test_status = HAL_BUSY;
 #define MOTOR_ALIGNMENT_TIME_MS  3000U
 #define MOTOR_CSV_LIMIT_RPM      600
 
+#if IOEXT_STANDALONE_TIMING_TEST
+#define MOTOR_TIMING_TARGET_RPM    600
+extern volatile uint32_t adcIrqMaxCycles;
+#endif
+
 volatile bool motor_control_active;
 volatile float motor_speed_reference;
 volatile uint32_t motor_encoder_zero;
@@ -249,17 +256,28 @@ static void MotorInit(void)
         Error_Handler();
     }
     EncoderPLL_Init(&encoder_pll, __HAL_TIM_GET_COUNTER(&htim3));
+
+    /* ADC timing must work even when the EtherCAT SPI is not initialized. */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     if (HAL_ADCEx_InjectedStart_IT(&hadc1) != HAL_OK)
         Error_Handler();
 }
 
 static void MotorService(void)
 {
+#if IOEXT_STANDALONE_TIMING_TEST
+    INT32 targetRpm = MOTOR_TIMING_TARGET_RPM;
+    const BOOL operationEnabled = TRUE;
+
+    if (HAL_ADC_GetError(&hadc1) != HAL_ADC_ERROR_NONE || !isCurrCalib)
+#else
     INT32 targetRpm;
     BOOL operationEnabled;
 
     if (BSP_EcatSpiHasFault() ||
         !CiA402_GetMotorCommand(&targetRpm, &operationEnabled) || !isCurrCalib)
+#endif
     {
         MotorStop();
         return;
@@ -296,6 +314,9 @@ static void MotorService(void)
     {
         VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
         setPhaseVoltage(0.0f, 0.0f, 0.0f);
+#if IOEXT_STANDALONE_TIMING_TEST
+        adcIrqMaxCycles = 0U;
+#endif
         HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_SET);
         motor_control_active = true;
     }
@@ -353,11 +374,14 @@ int main(void)
                  LL_CORDIC_INSIZE_32BITS,
                  LL_CORDIC_OUTSIZE_32BITS);
   //Add CODIC
+#if !IOEXT_STANDALONE_TIMING_TEST
   BSP_EcatSpiInit();
+#endif
   __HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE);
 	HAL_UART_Receive_DMA(&huart1, (uint8_t*)receive_buff, 255); 
 	Vofa_Init(&Vofa_packet);
 	
+#if !IOEXT_STANDALONE_TIMING_TEST
 	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_RESET);
 	HAL_Delay(100);
 	HAL_GPIO_WritePin(SPI3_RST_GPIO_Port, SPI3_RST_Pin, GPIO_PIN_SET);
@@ -407,6 +431,7 @@ int main(void)
 	{
 		Error_Handler();
 	}
+#endif
 
 //	uint8_t _dbg_Buff[1500];
 	
@@ -438,6 +463,7 @@ int main(void)
     VoltageLPF_Init(&voltage_filter, 0.0f, 0.0f);
     MotorInit();
 
+#if !IOEXT_STANDALONE_TIMING_TEST
     if (HW_Init() != 0U ||
         MainInit() != 0U ||
         CiA402_Init() != 0U ||
@@ -446,6 +472,7 @@ int main(void)
         HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port, PM1_CTRL_SD_Pin, GPIO_PIN_RESET);
         Error_Handler();
     }
+#endif
 
   /* USER CODE END 2 */
 
@@ -456,8 +483,10 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+#if !IOEXT_STANDALONE_TIMING_TEST
     MainLoop();
     HW_EscServicePdi();
+#endif
     MotorService();
 		count++;
 		//HAL_GPIO_WritePin(PM1_CTRL_SD_GPIO_Port,PM1_CTRL_SD_Pin,GPIO_PIN_SET);

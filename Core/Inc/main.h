@@ -89,6 +89,10 @@ void Error_Handler(void);
 #define LED1_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
+#ifndef IOEXT_STANDALONE_TIMING_TEST
+#define IOEXT_STANDALONE_TIMING_TEST 0
+//#define IOEXT_STANDALONE_TIMING_TEST 1 //test with no ethercat
+#endif
 
 /* USER CODE END Private defines */
 
