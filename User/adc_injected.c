@@ -6,6 +6,11 @@
 #include "PLL.h"
 #include <stdint.h>
 #include "stm32g4xx_ll_cordic.h"
+#include "cia402appl.h"
+
+#define CSP_POSITION_KP  1.0f  /* s^-1 */
+#define CSP_MAX_RPM      600.0f  /* Set a bench limit when CSP commissioning begins. */
+
 /* Defined by CubeMX in main.c (or adc.c/tim.c in split-file projects). */
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -97,41 +102,7 @@ PI_Controller current_speed_pid = {
 //    .output = 0.0
 };
 
-//static void CurrentLoopSinCos(float angle, float *sin_theta, float *cos_theta)
-//{
-//    const float pi = 0.5f * _2PI;
-//    const float q31_scale = 2147483648.0f;
 
-//    if (angle >= pi)
-//    {
-//        angle -= _2PI;
-//    }
-
-//    /* CORDIC encodes angle / pi in signed Q1.31. */
-//    const float scaled = angle * (q31_scale / pi);
-//    int32_t angle_q31;
-//    if (scaled >= q31_scale)
-//    {
-//        angle_q31 = INT32_MAX;
-//    }
-//    else if (scaled <= -q31_scale)
-//    {
-//        angle_q31 = INT32_MIN;
-//    }
-//    else
-//    {
-//        angle_q31 = (int32_t)scaled;
-//    }
-
-//    LL_CORDIC_WriteData(CORDIC, (uint32_t)angle_q31);
-//    LL_CORDIC_WriteData(CORDIC, (uint32_t)INT32_MAX);
-
-//    const int32_t cos_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
-//    const int32_t sin_q31 = (int32_t)LL_CORDIC_ReadData(CORDIC);
-
-//    *cos_theta = (float)cos_q31 * (1.0f / q31_scale);
-//    *sin_theta = (float)sin_q31 * (1.0f / q31_scale);
-//}
 static void CurrentLoopSinCos(int32_t angle_q31,
                               float *sin_theta, float *cos_theta)
 {
@@ -290,6 +261,7 @@ inline void VoltageLPF_Init(VoltageLPF_t *f,
     f->vq = vq_initial;
 }
 
+volatile int32_t position_count = 0;
 
 /* 电流环频率：16 kHz，每 62.5 us 调用一次 */
 void VoltageLPF_Update(VoltageLPF_t *f,
@@ -389,19 +361,37 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 			if (speedSampleDue)
 			{
 					speed_Div_count = 0;
-					enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
-					speed_count = enc - enc_last;
+//					enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
+//					speed_count = enc - enc_last;
 				
-					if (speed_count > 0 && __HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
-							speed_count -= ELEC_COUNT;
-					if (speed_count < 0 && !__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
-							speed_count += ELEC_COUNT;
-					
-					enc_last = enc;
+//					if (speed_count > 0 && __HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+//							speed_count -= ELEC_COUNT;
+//					if (speed_count < 0 && !__HAL_TIM_IS_TIM_COUNTING_DOWN(&htim3))
+//							speed_count += ELEC_COUNT;
+									//获得位置
+//					position_count = position_count + speed_count;
+//					
+//					enc_last = enc;
+				
+				
+				
+				enc = (int)__HAL_TIM_GET_COUNTER(&htim3);
+				speed_count = enc - enc_last;
 
+				if (speed_count > ELEC_COUNT / 2)
+						speed_count -= ELEC_COUNT;
+				else if (speed_count < -(ELEC_COUNT / 2))
+						speed_count += ELEC_COUNT;
+
+				enc_last = enc;
+				position_count += speed_count;
+					
+		
+					
 					EncoderPLL_Update(&encoder_pll, enc);
 					speed_count_tick = EncoderPLL_GetCountPerTick(&encoder_pll);
 					speed_after_filter = speed_count_tick;
+				
 					motor_actual_speed_rpm = (int32_t)(encoder_pll.speed * (60.0f / ENC_PLL_CPR));
 			}
 
@@ -460,23 +450,11 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 					signed_phase -= ELEC_PERIOD_COUNTS;
 			}
 
-			const int32_t angle_q31 =
-					(signed_phase == -ELEC_HALF_PERIOD_COUNTS)
-							? INT32_MIN
-							: (int32_t)((float)signed_phase *
-													(2147483648.0f / ELEC_HALF_PERIOD_COUNTS));
+			const int32_t angle_q31 =(signed_phase == -ELEC_HALF_PERIOD_COUNTS)? INT32_MIN: (int32_t)((float)signed_phase *(2147483648.0f / ELEC_HALF_PERIOD_COUNTS));
 
 			float sin_theta;
 			float cos_theta;
 			CurrentLoopSinCos(angle_q31, &sin_theta, &cos_theta);
-				
-		 //float sin_theta = arm_sin_f32(Angle);
-     //float cos_theta = arm_cos_f32(Angle);		
-				
-//	   float sin_theta = 0;
-//     float cos_theta = 0;
-//				
-//		 CurrentLoopSinCos(Angle, &sin_theta, &cos_theta);
 			 
 #ifdef 		DYN_ADC_SAMPL	
 			if(AdcInjectSel == ADCINVALDE)
@@ -534,7 +512,32 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 	
 		if (speedSampleDue)
 		{
-				Iq_trg = PI_Update_Speed(&current_speed_pid, motor_speed_reference,speed_after_filter, speed_count_last,speed_count_last_last, Kd_Speed, speed_after_filter);
+            /* Snapshot the command published by MotorService(). */
+            const MotorLoopCommand cmd = MotorGetLoopCommand();
+            float speed_ref = 0.0f;
+
+            if (cmd.mode == CYCLIC_SYNC_POSITION_MODE)
+            {
+                const int64_t error_counts = (int64_t)cmd.target_position - (int64_t)position_count;
+                const float speed_limit = CSP_MAX_RPM * (ENC_PLL_CPR * ENC_PLL_TS / 60.0f);
+
+                /* Convert position error to encoder counts per speed sample. */
+                speed_ref = (float)error_counts * (CSP_POSITION_KP * ENC_PLL_TS);
+
+                if (speed_ref > speed_limit)
+                    speed_ref = speed_limit;
+                else if (speed_ref < -speed_limit)
+                    speed_ref = -speed_limit;
+            }
+            else if (cmd.mode == CYCLIC_SYNC_VELOCITY_MODE)
+            {
+                speed_ref = motor_speed_reference;
+            }
+
+            Iq_trg = PI_Update_Speed(&current_speed_pid, speed_ref,
+                                     speed_after_filter, speed_count_last,
+                                     speed_count_last_last, Kd_Speed,
+                                     speed_after_filter);
 				speed_count_last_last = speed_count_last;
 				speed_count_last = speed_after_filter;	
 		}

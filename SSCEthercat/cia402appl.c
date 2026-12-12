@@ -281,26 +281,43 @@ void CiA402_DeallocateAxis(void)
 }
 static BOOL CiA402_HasMotorEnableRequest(const TCiA402Axis *axis)
 {
+    const INT16 mode = axis->Objects.objModesOfOperation;
+
+    if (mode != CYCLIC_SYNC_POSITION_MODE && mode != CYCLIC_SYNC_VELOCITY_MODE)
+        return FALSE;
+
+    /* Object 0x6502 uses bit (mode - 1) for these two modes. */
     return nAlStatus == STATE_OP &&
            bEcatOutputUpdateRunning && bEcatFirstOutputsReceived &&
            axis->bAxisIsActive && axis->u16PendingOptionCode == 0 &&
-           axis->Objects.objModesOfOperation == CYCLIC_SYNC_VELOCITY_MODE &&
+           (axis->Objects.objSupportedDriveModes & (1UL << (mode - 1))) != 0U &&
            (axis->Objects.objControlWord & CONTROLWORD_COMMAND_ENABLEOPERATION_MASK) ==
                CONTROLWORD_COMMAND_ENABLEOPERATION;
 }
 
-BOOL CiA402_GetMotorCommand(INT32 *targetRpm, BOOL *operationEnabled)
+BOOL CiA402_GetMotorCommand(INT16 *mode,
+                           INT32 *targetPosition,
+                           INT32 *targetRpm,
+                           BOOL *operationEnabled)
 {
     const TCiA402Axis *axis = &LocalAxes[0];
 
+    *mode = 0;
+    *targetPosition = 0;
     *targetRpm = 0;
     *operationEnabled = FALSE;
+
     if (!CiA402_HasMotorEnableRequest(axis))
         return FALSE;
 
     *operationEnabled = axis->i16State == STATE_OPERATION_ENABLED;
+
     if (*operationEnabled)
-        *targetRpm = axis->Objects.objTargetVelocity;
+    {
+        *mode = axis->Objects.objModesOfOperation;      /* 0x6060 */
+        *targetPosition = axis->Objects.objTargetPosition; /* 0x607A */
+        *targetRpm = axis->Objects.objTargetVelocity;    /* 0x60FF */
+    }
 
     return *operationEnabled || axis->i16State == STATE_SWITCHED_ON;
 }
@@ -321,6 +338,7 @@ void CiA402_StateMachine(void)
     UINT16 ControlWord6040 = 0;
     UINT16 counter = 0;
 
+    LocalAxes[0].Objects.objPositionActualValue = position_count;
     LocalAxes[0].Objects.objVelocityActualValue = motor_actual_speed_rpm;
 
     for(counter = 0; counter < MAX_AXES;counter++)
@@ -568,11 +586,6 @@ void CiA402_DummyMotionControl(TCiA402Axis *pCiA402Axis)
 
     /*Motion Controller shall only be triggered if application is trigger by DC Sync Signals,
     and a valid mode of operation is set*/
-
-    /*calculate actual position */
-    pCiA402Axis->fCurPosition += ((double)pCiA402Axis->i32SimulatedVelocity) * IncFactor;
-    pCiA402Axis->Objects.objPositionActualValue = (INT32)(pCiA402Axis->fCurPosition);
-
 
     if(pCiA402Axis->bAxisFunctionEnabled &&
     pCiA402Axis->bLowLevelPowerApplied &&

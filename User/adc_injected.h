@@ -31,9 +31,19 @@ extern volatile bool isCurrCalib;
 extern volatile bool motor_control_active;
 extern volatile float motor_speed_reference;
 extern volatile int32_t motor_actual_speed_rpm;
+extern volatile int32_t position_count;
 extern volatile uint32_t motor_encoder_zero;
 bool MotorAngleIsReady(void);
 void MotorStop(void);
+
+typedef struct
+{
+    int8_t mode;
+    int32_t target_position;
+} MotorLoopCommand;
+
+MotorLoopCommand MotorGetLoopCommand(void);
+
 /* Call once after MX_ADC1_Init() and MX_TIM1_Init(), before starting either.
  * Requires TIM1 input clock = 160 MHz. Configures TIM1 base, CH4 and TRGO.
  * Uses CubeMX handles hadc1/htim1 and the existing ADC1_2_IRQHandler.
@@ -92,6 +102,7 @@ void TIM1_ThreePhase_DebugRead(void);
 #define Ts_Cur     0.0000625f
 
 extern void LPF2_Init(LPF2_t *f, float initial_value);
+
 typedef struct {
     float Kp;
     float Ki;
@@ -101,6 +112,19 @@ typedef struct {
     float output_limit;
     float output;
 } PI_Controller;
+
+typedef struct {
+    float Kp;
+    float Ki;
+    float Ts;
+    float integral;
+    float integral_limit;
+    float output_limit;
+    float output;
+	  int32_t StratPos;
+	  int32_t TargetPos;
+	  int32_t CurrPos;
+} Pos_Controller;
 
 typedef struct
 {
