@@ -20,6 +20,29 @@
 
 extern SPI_HandleTypeDef hspi3;
 
+typedef enum
+{
+    SPI_FAULT_NONE = 0,
+    SPI_FAULT_DMA_RX, SPI_FAULT_DMA_TX, SPI_FAULT_OVR, SPI_FAULT_MODF,
+    SPI_FAULT_FRAME_TIMEOUT, SPI_FAULT_CSR_TIMEOUT, SPI_FAULT_PRAM_TIMEOUT,
+    SPI_FAULT_PRAM_RANGE, SPI_FAULT_PRAM_EMPTY, SPI_FAULT_CSR_SIZE
+} SpiFaultReason;
+
+typedef struct
+{
+    uint32_t timeMs;      /* HAL uptime at detection, wraps after ~49.7 days */
+    uint32_t timerTicks;  /* TIM2, 0.5 us per tick */
+    SpiFaultReason reason;
+    uint32_t address;     /* SPI register, or invalid ESC address */
+    uint32_t operation;   /* 1 write, 2 read, 0 command/argument check */
+    uint32_t spiSR;
+    uint32_t dmaISR;
+    uint32_t detail;      /* frame length, command value or invalid size */
+} SpiFaultRecord;
+
+#define SPI_RESET_ZERO_FRAMES  10U
+#define SPI_RESET_MAX_GAP_MS    2U
+
 volatile struct
 {
     uint32_t spiOperation;
@@ -33,6 +56,14 @@ volatile struct
     uint32_t pramCommand;
     uint32_t pramPolls;
     uint32_t pramReadsDone;
+    uint32_t faultActive;
+    SpiFaultRecord firstFault; /* first since boot */
+    SpiFaultRecord lastFault;
+    uint32_t resetCount;
+    uint32_t lastResetMs;
+    uint32_t zeroFrames;
+    uint32_t lastOutputMs;
+    uint32_t resetEdge;
 } escReadTrace;
 
 void BSP_EcatSpiInit(void)
@@ -55,7 +86,7 @@ void BSP_EcatSpiInit(void)
 
 uint8_t BSP_EcatSpiHasFault(void)
 {
-    return escReadTrace.spiErrors != 0U;
+    return escReadTrace.faultActive != 0U;
 }
 
 uint32_t BSP_EcatSpiErrorCount(void)
@@ -68,8 +99,61 @@ static uint8_t SpiDeadlineExpired(uint32_t start)
     return (uint32_t)(BSP_EcatTimerNow() - start) >= ESC_POLL_TIMEOUT_TICKS;
 }
 
-static uint8_t SpiFault(uint32_t error)
+/* Only freshly mapped, disabled RxPDOs qualify a manual reset. */
+void BSP_EcatSpiObserveOutput(uint8_t valid, uint16_t control)
 {
+    uint32_t now;
+    if (!escReadTrace.faultActive)
+        return;
+    now = HAL_GetTick();
+    if (!valid || (now - escReadTrace.lastOutputMs) > SPI_RESET_MAX_GAP_MS)
+        escReadTrace.zeroFrames = 0U;
+    escReadTrace.lastOutputMs = now;
+    escReadTrace.resetEdge = valid && control == 0x0080U &&
+                             escReadTrace.zeroFrames >= SPI_RESET_ZERO_FRAMES;
+    if (!valid || control != 0U)
+        escReadTrace.zeroFrames = 0U;
+    else if (escReadTrace.zeroFrames < SPI_RESET_ZERO_FRAMES)
+        escReadTrace.zeroFrames++;
+}
+
+/* Called from the fault state only. Never erase diagnostic history. */
+uint8_t BSP_EcatSpiTryReset(void)
+{
+    uint32_t mask = __get_PRIMASK();
+    uint8_t accepted;
+    __disable_irq();
+    accepted = escReadTrace.faultActive && escReadTrace.resetEdge &&
+               (HAL_GetTick() - escReadTrace.lastOutputMs) <= SPI_RESET_MAX_GAP_MS;
+    escReadTrace.resetEdge = 0U;
+    if (accepted)
+    {
+        escReadTrace.lastResetMs = HAL_GetTick();
+        escReadTrace.resetCount++;
+        escReadTrace.faultActive = 0U;
+    }
+    __set_PRIMASK(mask);
+    return accepted;
+}
+
+static uint8_t SpiFault(SpiFaultReason reason, uint32_t error, uint16_t address,
+                        uint32_t detail, uint32_t sr, uint32_t dma)
+{
+    SpiFaultRecord event;
+    event.timeMs = HAL_GetTick();
+    event.timerTicks = BSP_EcatTimerNow();
+    event.reason = reason;
+    event.address = address;
+    event.operation = escReadTrace.spiOperation;
+    event.spiSR = sr;
+    event.dmaISR = dma;
+    event.detail = detail;
+    escReadTrace.faultActive = 1U;
+    escReadTrace.zeroFrames = 0U;
+    escReadTrace.resetEdge = 0U;
+    if (escReadTrace.firstFault.reason == SPI_FAULT_NONE)
+        escReadTrace.firstFault = event;
+    escReadTrace.lastFault = event;
     escReadTrace.spiErrors++;
     escReadTrace.lastError = error;
     return 0U;
@@ -86,6 +170,8 @@ static uint8_t SpiTransfer(uint8_t *frame, uint16_t size, uint8_t read)
     const uint32_t cr2 = spi->CR2;
     uint32_t start = BSP_EcatTimerNow();
     uint32_t error = 0U;
+    uint32_t dmaStatus, spiStatus;
+    SpiFaultReason reason = SPI_FAULT_NONE;
 
     escReadTrace.spiOperation = read ? 2U : 1U;
     if (read)
@@ -111,16 +197,18 @@ static uint8_t SpiTransfer(uint8_t *frame, uint16_t size, uint8_t read)
     /* SSC needs the frame before returning. DMA runs through ADC preemption. */
     for (;;)
     {
-        uint32_t dmaStatus = DMA2->ISR;
-        uint32_t spiStatus = spi->SR;
+        dmaStatus = DMA2->ISR;
+        spiStatus = spi->SR;
 
         if ((dmaStatus & dmaError) != 0U)
         {
+            reason = (dmaStatus & DMA_ISR_TEIF1) ? SPI_FAULT_DMA_RX : SPI_FAULT_DMA_TX;
             error = HAL_SPI_ERROR_DMA;
             break;
         }
         if ((spiStatus & spiError) != 0U)
         {
+            reason = (spiStatus & SPI_SR_OVR) ? SPI_FAULT_OVR : SPI_FAULT_MODF;
             error = HAL_SPI_ERROR_FLAG;
             break;
         }
@@ -129,10 +217,15 @@ static uint8_t SpiTransfer(uint8_t *frame, uint16_t size, uint8_t read)
             break;
         if (SpiDeadlineExpired(start))
         {
+            reason = SPI_FAULT_FRAME_TIMEOUT;
             error = HAL_SPI_ERROR_FLAG;
             break;
         }
     }
+
+    if (error != 0U)
+        SpiFault(reason, error, (uint16_t)((frame[1] << 8) | frame[2]),
+                 size, spiStatus, dmaStatus);
 
     CLEAR_BIT(spi->CR2, SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN);
     CLEAR_BIT(DMA2_Channel2->CCR, DMA_CCR_EN);
@@ -149,7 +242,7 @@ static uint8_t SpiTransfer(uint8_t *frame, uint16_t size, uint8_t read)
         __HAL_RCC_SPI3_RELEASE_RESET();
         spi->CR1 = cr1;
         spi->CR2 = cr2;
-        return SpiFault(error);
+        return 0U;
     }
 
     if (read)
@@ -217,7 +310,8 @@ static uint8_t WaitCommand(uint16_t address, uint32_t mask, uint32_t expected,
     } while (!SpiDeadlineExpired(start));
 
     /* Keep the register address visible to the debugger on a command timeout. */
-    return SpiFault(address);
+    return SpiFault(address == ESC_CSR_CMD_REG ? SPI_FAULT_CSR_TIMEOUT : SPI_FAULT_PRAM_TIMEOUT,
+                    address, address, *command, hspi3.Instance->SR, DMA2->ISR);
 }
 
 static uint8_t StartCsr(uint16_t address, uint8_t size, uint8_t operation)
@@ -237,7 +331,7 @@ static uint8_t TransferPram(uint8_t *buffer, const uint8_t *source,
     uint32_t command;
 
     if ((uint32_t)address + size > 0x2000U)
-        return SpiFault(address);
+        return SpiFault(SPI_FAULT_PRAM_RANGE, address, address, size, 0U, 0U);
     if (!WriteDWord(commandRegister, PRAM_ABORT) ||
         !WaitCommand(commandRegister, PRAM_BUSY, 0U, &command, read) ||
         !WriteDWord(addressRegister, address | ((uint32_t)size << 16)) ||
@@ -254,7 +348,7 @@ static uint8_t TransferPram(uint8_t *buffer, const uint8_t *source,
 
         bytes = (uint16_t)(((command & PRAM_AVAILABLE_COUNT) >> 8) * 4U);
         if (bytes == 0U)
-            return SpiFault(commandRegister);
+            return SpiFault(SPI_FAULT_PRAM_EMPTY, commandRegister, commandRegister, command, 0U, 0U);
         if (bytes > PRAM_BURST_BYTES)
             bytes = PRAM_BURST_BYTES;
         payloadBytes = size < (bytes - offset) ? size : (bytes - offset);
@@ -306,7 +400,7 @@ void SPIReadDRegister(uint8_t *buffer, uint16_t address, uint16_t size)
     }
     else if (size > sizeof(value))
     {
-        (void)SpiFault(address);
+        (void)SpiFault(SPI_FAULT_CSR_SIZE, address, address, size, 0U, 0U);
     }
 
     memset(buffer, 0, size);
@@ -326,7 +420,7 @@ void SPIWriteRegister(uint8_t *buffer, uint16_t address, uint16_t size)
             (void)StartCsr(address, (uint8_t)size, ESC_WRITE_BYTE);
     }
     else
-        (void)SpiFault(address);
+        (void)SpiFault(SPI_FAULT_CSR_SIZE, address, address, size, 0U, 0U);
 }
 
 unsigned long SPIReadDWord_test(unsigned short Address)

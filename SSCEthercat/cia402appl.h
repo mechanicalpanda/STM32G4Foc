@@ -340,7 +340,7 @@ V5.01 : Start file change log
 typedef struct OBJ_STRUCT_PACKED_START {
    UINT16   u16SubIndex0; /**< \brief SubIndex 0*/
 /*ECATCHANGE_START(V5.11) CiA402 1*/
-   UINT32   aEntries[5]; /**< \brief Entry buffer*/
+   UINT32   aEntries[6]; /**< \brief Entry buffer*/
 /*ECATCHANGE_END(V5.11) CiA402 1*/
 } OBJ_STRUCT_PACKED_END
 TOBJ1600;
@@ -535,8 +535,10 @@ typedef struct STRUCT_PACKED_START
     INT32 ObjTargetPosition; /**< \brief Target position (0x607A)*/
     INT32 ObjTargetVelocity; /**< \brief Target velocity (0x60FF)*/
     INT16 ObjModesOfOperation; /**< \brief Mode of operation (0x6060)*/
+    INT32 ObjAccelerationMrpmS; /* 0x2007:00 */
 }STRUCT_PACKED_END
 TCiA402PDO1600;
+typedef char CheckRx1600Size[(sizeof(TCiA402PDO1600)==16)?1:-1];
 
 
 /** \brief Data structure to handle the process data transmitted via 0x1601 (csp RxPDO)*/
@@ -685,7 +687,8 @@ OBJCONST TSDOINFOENTRYDESC	OBJMEM asEntryDesc0x1600[] = {
    {DEFTYPE_UNSIGNED32, 0x20, ACCESS_READ}, /* SubIndex 003*/
    {DEFTYPE_UNSIGNED32, 0x20, ACCESS_READ}, /* SubIndex 004*/
 /*ECATCHANGE_START(V5.11) CiA402 1*/
-   {DEFTYPE_UNSIGNED32, 0x20, ACCESS_READ}}; /* SubIndex 005*/
+   {DEFTYPE_UNSIGNED32, 0x20, ACCESS_READ}, /* SubIndex 005*/
+   {DEFTYPE_UNSIGNED32, 0x20, ACCESS_READ}}; /* SubIndex 006*/
 /*ECATCHANGE_END(V5.11) CiA402 1*/
 
 
@@ -1121,7 +1124,7 @@ PROTO CiA402Objects DefCiA402ObjectValues
 #ifdef _CiA402_
 = {
 /*ECATCHANGE_START(V5.11) CiA402 1*/
-{5, {0x60400010,0x607A0020,0x60FF0020,0x60600008,0x00000008}},    /* TOBJ1600*/
+{6, {0x60400010,0x607A0020,0x60FF0020,0x60600008,0x00000008,0x20070020}},    /* TOBJ1600*/
 /*ECATCHANGE_END(V5.11) CiA402 1*/
 {2, {0x60400010,0x607A0020}}, /*TOBJ1601*/
 {2, {0x60400010,0x60FF0020}}, /*TOBJ1602*/
@@ -1157,12 +1160,46 @@ QUICKSTOP_RAMP,/*(INT16) FaultReactionCode 0x605E*/
 /**
  *\brief Base CiA402 device object dictionary
  */
+#ifdef _CiA402_
+/* Single-axis manufacturer records. SSC reads the UINT16 subindex count
+ * from pVarPtr; callbacks supply the actual values, including active gains. */
+static INT32 accelMrpmS;
+static OBJCONST TSDOINFOENTRYDESC OBJMEM accelDesc = {DEFTYPE_INTEGER32,32,ACCESS_READ|OBJACCESS_RXPDOMAPPING};
+static OBJCONST UCHAR OBJMEM accelName[] = "CSP acceleration (0.001 RPM/s)";
+static UINT16 gainCount1 = 1, gainCount3 = 3, gainCount4 = 4, gainCount2 = 2, gainCount6 = 6;
+#define GAIN_SI0 {DEFTYPE_UNSIGNED8,8,ACCESS_READ}
+#define GAIN_RW {DEFTYPE_REAL32,32,ACCESS_READWRITE}
+#define GAIN_RO {DEFTYPE_REAL32,32,ACCESS_READ}
+#define GAIN_CFG {DEFTYPE_UNSIGNED16,16,ACCESS_READWRITE}
+static OBJCONST TSDOINFOENTRYDESC OBJMEM gainSingle[] = {GAIN_SI0,GAIN_RW};
+static OBJCONST TSDOINFOENTRYDESC OBJMEM gainFeedforward[] = {GAIN_SI0,GAIN_RW,GAIN_RW};
+static OBJCONST TSDOINFOENTRYDESC OBJMEM gainSpeed[] = {GAIN_SI0,GAIN_RW,GAIN_RW,GAIN_RW};
+static OBJCONST TSDOINFOENTRYDESC OBJMEM gainConfig[] = {GAIN_SI0,GAIN_CFG,GAIN_CFG,GAIN_CFG,GAIN_CFG};
+static OBJCONST TSDOINFOENTRYDESC OBJMEM gainActive[] = {GAIN_SI0,GAIN_RO,GAIN_RO,GAIN_RO,GAIN_RO,GAIN_RO,GAIN_RO};
+#undef GAIN_SI0
+#undef GAIN_RW
+#undef GAIN_RO
+#undef GAIN_CFG
+static OBJCONST UCHAR OBJMEM gainPosName[] = "Position loop\000Kp (1/s)\000\377";
+static OBJCONST UCHAR OBJMEM gainSpeedName[] = "Speed loop\000Kp\000Ki\000Feedback difference Kd\000\377";
+static OBJCONST UCHAR OBJMEM gainFfName[] = "Feedforward\000Velocity gain\000Acceleration mA/(rpm/s)\000\377";
+static OBJCONST UCHAR OBJMEM gainConfigName[] = "Gain smoothing\000Enable\000Position tau (ms)\000Speed tau (ms)\000Feedforward tau (ms)\000\377";
+static OBJCONST UCHAR OBJMEM gainActiveName[] = "Active gains\000Position Kp\000Speed Kp\000Speed Ki\000Speed Kd\000Velocity feedforward\000Acceleration mA/(rpm/s)\000\377";
+static UINT8 GainRead(UINT16,UINT8,UINT32,UINT16 MBXMEM *,UINT8);
+static UINT8 GainWrite(UINT16,UINT8,UINT32,UINT16 MBXMEM *,UINT8);
+#endif
 PROTO TOBJECT    OBJMEM ApplicationObjDic[]
 #ifdef _CiA402_
 = {/* Object 0x1C12 */
    {NULL,NULL, 0x1C12, {DEFTYPE_UNSIGNED16, MAX_AXES | (OBJCODE_ARR << 8)}, asPDOAssignEntryDesc, aName0x1C12, &sRxPDOassign, NULL, NULL, 0x0000 },
    /* Object 0x1C13 */
    {NULL,NULL, 0x1C13, {DEFTYPE_UNSIGNED16, MAX_AXES | (OBJCODE_ARR << 8)}, asPDOAssignEntryDesc, aName0x1C13, &sTxPDOassign, NULL, NULL, 0x0000 },
+   {NULL,NULL, 0x2000, {DEFTYPE_RECORD, 1 | (OBJCODE_REC << 8)}, gainSingle, gainPosName, &gainCount1, GainRead, GainWrite, 0 },
+   {NULL,NULL, 0x2001, {DEFTYPE_RECORD, 3 | (OBJCODE_REC << 8)}, gainSpeed, gainSpeedName, &gainCount3, GainRead, GainWrite, 0 },
+   {NULL,NULL, 0x2002, {DEFTYPE_RECORD, 2 | (OBJCODE_REC << 8)}, gainFeedforward, gainFfName, &gainCount2, GainRead, GainWrite, 0 },
+   {NULL,NULL, 0x2005, {DEFTYPE_RECORD, 4 | (OBJCODE_REC << 8)}, gainConfig, gainConfigName, &gainCount4, GainRead, GainWrite, 0 },
+   {NULL,NULL, 0x2006, {DEFTYPE_RECORD, 6 | (OBJCODE_REC << 8)}, gainActive, gainActiveName, &gainCount6, GainRead, NULL, 0 },
+   {NULL,NULL, 0x2007, {DEFTYPE_INTEGER32, (OBJCODE_VAR << 8)}, &accelDesc, accelName, &accelMrpmS, NULL, NULL, 0 },
     /* Object 0xF000 */
    {NULL,NULL,   0xF000, {DEFTYPE_RECORD, 2 | (OBJCODE_REC << 8)}, asEntryDesc0xF000, aName0xF000, &sModulardeviceprofile, NULL, NULL, 0x0000 },
     /* Object 0xF010 */
@@ -1187,7 +1224,7 @@ PROTO TOBJECT    OBJMEM DefCiA402AxisObjDic[]
 = {
 /*ECATCHANGE_START(V5.11) CiA402 1*/
     /* Object 0x1600 */
-    {NULL,NULL, 0x1600, {DEFTYPE_PDOMAPPING, 5 | (OBJCODE_REC << 8)}, asEntryDesc0x1600, aName0x1600, NULL, NULL, NULL, 0x0000 },
+    {NULL,NULL, 0x1600, {DEFTYPE_PDOMAPPING, 6 | (OBJCODE_REC << 8)}, asEntryDesc0x1600, aName0x1600, NULL, NULL, NULL, 0x0000 },
 /*ECATCHANGE_END(V5.11) CiA402 1*/
     /* Object 0x1601 */
    {NULL,NULL, 0x1601, {DEFTYPE_PDOMAPPING, 2 | (OBJCODE_REC << 8)}, asEntryDesc0x1601, aName0x1601,NULL, NULL, NULL, 0x0000 },
@@ -1264,6 +1301,7 @@ PROTO void CiA402_StateMachine(void);
 PROTO BOOL CiA402_GetMotorCommand(INT16 *mode,
                                  INT32 *targetPosition,
                                  INT32 *targetRpm,
+                                 INT32 *acceleration,
                                  BOOL *operationEnabled);
 #undef PROTO
 /** @}*/

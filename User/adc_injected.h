@@ -40,6 +40,8 @@ typedef struct
 {
     int8_t mode;
     int32_t target_position;
+    int32_t accel_mrpm_s; /* 0x2007:00 */
+    int32_t velocity_ff_mrpm; /* Signed CSP feedforward, 0.001 RPM per unit. */
 } MotorLoopCommand;
 
 MotorLoopCommand MotorGetLoopCommand(void);

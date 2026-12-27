@@ -108,6 +108,7 @@ V4.00 APPL 6: The main function was split in MainInit and MainLoop
 ------
 -----------------------------------------------------------------------------------------*/
 #include "ecatslv.h"
+#include "bsp_spiflash.h"
 
 #define    _ECATAPPL_ 1
 #include "ecatappl.h"
@@ -190,7 +191,11 @@ void PDO_InputMapping(void)
 void PDO_OutputMapping(void)
 {
 
+    UINT32 errors = BSP_EcatSpiErrorCount();
     HW_EscReadIsr(((MEM_ADDR *)aPdOutputData), nEscAddrOutputData, nPdOutputSize );
+    /* A failed read zero-fills its buffer. Never count that as a disable PDO. */
+    if (errors != BSP_EcatSpiErrorCount())
+        return;
 
     APPL_OutputMapping((UINT16*) aPdOutputData);
 }

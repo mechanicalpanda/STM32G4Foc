@@ -8,7 +8,10 @@
 #include "stm32g4xx_ll_cordic.h"
 #include "cia402appl.h"
 
-#define CSP_POSITION_KP  1.0f  /* s^-1 */
+#include "servo_gains.h"
+
+volatile ServoGains servo_gains = GAIN_INITIALIZER;
+#define CSP_FF_MAX_MRPM       600000L /* Signed 0x60FF in milli-RPM, CSP only. */
 #define CSP_MAX_RPM      600.0f  /* Set a bench limit when CSP commissioning begins. */
 
 /* Defined by CubeMX in main.c (or adc.c/tim.c in split-file projects). */
@@ -184,10 +187,11 @@ float PI_Update(PI_Controller *pi, float ref, float feedback)
     return pi->output;
 }
 
-float PI_Update_Speed(PI_Controller *pi, float ref, float feedback, float feedback_last, float feedback_last_last, float Kd, float feedback_raw) 
+float PI_Update_Speed(PI_Controller *pi, float ref, float feedback, float feedback_last, float feedback_last_last, float Kd, float feedback_raw, float iq_ff) 
 {
     float error = ref - feedback;
 	  float error_raw = ref - feedback_raw;
+    const float integral_before = pi->integral;
 	
     pi->integral += pi->Ki * error_raw * pi->Ts;
 	
@@ -201,7 +205,12 @@ float PI_Update_Speed(PI_Controller *pi, float ref, float feedback, float feedba
 		}
 		
     //pi->output = pi->Kp * error + pi->integral + Kd * (feedback - 2 * feedback_last + feedback_last_last);
-		pi->output = pi->Kp * error + pi->integral + Kd * (feedback -  feedback_last);
+		pi->output = pi->Kp * error + pi->integral + Kd * (feedback - feedback_last) + iq_ff;
+    /* Avoid winding up against the combined current limit. */
+    if (iq_ff != 0.0f &&
+        ((pi->output > pi->output_limit && error_raw > 0.0f) ||
+         (pi->output < -pi->output_limit && error_raw < 0.0f)))
+        pi->integral = integral_before;
 		
     if (pi->output > pi->output_limit)
         pi->output = pi->output_limit;
@@ -242,7 +251,7 @@ float vq_pi = 0.0;
 float Id_trg = 0.0;	
 float Iq_trg = 0.0f;
 float speed_after_filter = 0.0;
-float Kd_Speed = -2.0;
+/* Speed feedback difference gain is now active[G_KD]. */
 volatile bool isCurrCalib = true;
 int adccount = 0;
 int adc0sum = 0;
@@ -393,6 +402,7 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
 					speed_after_filter = speed_count_tick;
 				
 					motor_actual_speed_rpm = (int32_t)(encoder_pll.speed * (60.0f / ENC_PLL_CPR));
+                    GainTick(&servo_gains, motor_control_active);
 			}
 
 			if(isCurrCalib == false)
@@ -515,6 +525,13 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
             /* Snapshot the command published by MotorService(). */
             const MotorLoopCommand cmd = MotorGetLoopCommand();
             float speed_ref = 0.0f;
+            float iq_ff = 0.0f;
+            const int ff_valid = cmd.mode == CYCLIC_SYNC_POSITION_MODE &&
+                cmd.velocity_ff_mrpm >= -CSP_FF_MAX_MRPM &&
+                cmd.velocity_ff_mrpm <= CSP_FF_MAX_MRPM;
+            if (ff_valid)
+                iq_ff = AccelCurrentA(cmd.accel_mrpm_s, servo_gains.active[G_ACC]);
+            int quiet = speed_count == 0 && fabsf(speed_after_filter) < 0.04f;
 
             if (cmd.mode == CYCLIC_SYNC_POSITION_MODE)
             {
@@ -522,7 +539,14 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
                 const float speed_limit = CSP_MAX_RPM * (ENC_PLL_CPR * ENC_PLL_TS / 60.0f);
 
                 /* Convert position error to encoder counts per speed sample. */
-                speed_ref = (float)error_counts * (CSP_POSITION_KP * ENC_PLL_TS);
+                speed_ref = (float)error_counts * (servo_gains.active[G_POS] * ENC_PLL_TS);
+                quiet = quiet && cmd.velocity_ff_mrpm == 0 && cmd.accel_mrpm_s == 0 &&
+                        error_counts >= -4 && error_counts <= 4;
+
+                /* Signed milli-RPM -> counts/sample, before the common clamp. */
+                if (ff_valid)
+                    speed_ref += (float)cmd.velocity_ff_mrpm *
+                        (servo_gains.active[G_FF] * ENC_PLL_CPR * ENC_PLL_TS / 60000.0f);
 
                 if (speed_ref > speed_limit)
                     speed_ref = speed_limit;
@@ -532,12 +556,17 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
             else if (cmd.mode == CYCLIC_SYNC_VELOCITY_MODE)
             {
                 speed_ref = motor_speed_reference;
+                quiet = quiet && speed_ref == 0.0f;
             }
+            else quiet = 0;
+            GainCheckHold(&servo_gains, cmd.mode, cmd.target_position, quiet);
+            current_speed_pid.Kp = servo_gains.active[G_KP];
+            current_speed_pid.Ki = servo_gains.active[G_KI];
 
             Iq_trg = PI_Update_Speed(&current_speed_pid, speed_ref,
                                      speed_after_filter, speed_count_last,
-                                     speed_count_last_last, Kd_Speed,
-                                     speed_after_filter);
+                                     speed_count_last_last, servo_gains.active[G_KD],
+                                     speed_after_filter, iq_ff);
 				speed_count_last_last = speed_count_last;
 				speed_count_last = speed_after_filter;	
 		}

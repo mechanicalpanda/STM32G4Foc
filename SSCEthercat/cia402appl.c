@@ -45,6 +45,11 @@ V4.30 : create file (state machine; handling state transition options; input fee
 
 #include "coeappl.h"
 #include "adc_injected.h"
+#include "main.h"
+#include "servo_gains.h"
+#include "bsp_spiflash.h"
+
+#define ERROR_ESC_SPI 0xFF01U  /* local manufacturer-specific 0x603F code */
 
 #define _CiA402_
 #include "cia402appl.h"
@@ -295,9 +300,117 @@ static BOOL CiA402_HasMotorEnableRequest(const TCiA402Axis *axis)
                CONTROLWORD_COMMAND_ENABLEOPERATION;
 }
 
+/* Subindex-at-a-time SDO transfers on little-endian STM32. No PDO mapping. */
+static UINT8 GainCount(UINT16 index)
+{
+    switch (index) {
+    case 0x2000: return 1;
+    case 0x2002: return 2;
+    case 0x2001: return 3;
+    case 0x2005: return 4;
+    case 0x2006: return G_COUNT;
+    default: return 0;
+    }
+}
+
+static unsigned GainId(UINT16 index, UINT8 sub)
+{
+    return index == 0x2000 ? G_POS : index == 0x2002 ? G_FF + sub - 1U : G_KP + sub - 1U;
+}
+
+static UINT8 GainRead(UINT16 index, UINT8 sub, UINT32 size, UINT16 MBXMEM *data, UINT8 ca)
+{
+    float value;
+    UINT8 count = GainCount(index);
+    if (ca) return ABORTIDX_COMPLETE_ACCESS_NOT_SUPPORTED;
+    if (!count || sub > count) return ABORTIDX_SUBINDEX_NOT_EXISTING;
+    if (size != (!sub ? 1U : index == 0x2005 ? 2U : 4U))
+        return ABORTIDX_PARAM_LENGTH_ERROR;
+    if (!sub) {
+        HMEMCPY(data, &count, 1);
+    } else if (index == 0x2005) {
+        data[0] = sub == 1 ? servo_gains.smoothing : servo_gains.tau_ms[sub-2];
+    } else {
+        value = index == 0x2006 ? servo_gains.active[sub-1] :
+                                  servo_gains.target[GainId(index,sub)];
+        HMEMCPY(data, &value, 4);
+    }
+    return 0;
+}
+
+static int GainWriteAllowed(UINT16 index)
+{
+    const TCiA402Axis *a = &LocalAxes[0];
+    const volatile ServoGains *g = &servo_gains;
+    if (a->u16PendingOptionCode || BSP_EcatSpiHasFault()) return 0;
+    if (!motor_control_active) {
+        /* Alignment energizes the bridge before motor_control_active. */
+        if ((PM1_CTRL_SD_GPIO_Port->ODR & PM1_CTRL_SD_Pin) ||
+            CiA402_HasMotorEnableRequest(a)) return 0;
+        return a->i16State == STATE_SWITCH_ON_DISABLED ||
+               a->i16State == STATE_READY_TO_SWITCH_ON ||
+               a->i16State == STATE_SWITCHED_ON ||
+               a->i16State == STATE_NOT_READY_TO_SWITCH_ON;
+    }
+    if (index == 0x2005 || !g->smoothing || g->quiet_ticks < GAIN_HOLD_TICKS ||
+        a->i16State != STATE_OPERATION_ENABLED || !CiA402_HasMotorEnableRequest(a) ||
+        a->Objects.objModesOfOperation != g->hold_mode) return 0;
+    if (g->hold_mode == CYCLIC_SYNC_POSITION_MODE &&
+        a->Objects.objTargetPosition != g->hold_target) return 0;
+    if (sRxPDOassign.aEntries[0] == 0x1600 && g->hold_mode == CYCLIC_SYNC_POSITION_MODE && accelMrpmS)
+        return 0;
+    return sRxPDOassign.aEntries[0] == 0x1601 || a->Objects.objTargetVelocity == 0;
+}
+
+static UINT8 GainWrite(UINT16 index, UINT8 sub, UINT32 size, UINT16 MBXMEM *data, UINT8 ca)
+{
+    UINT8 count = GainCount(index);
+    unsigned id = 0;
+    UINT16 setting = 0;
+    float value = 0.0f;
+    uint32_t mask;
+    if (ca) return ABORTIDX_COMPLETE_ACCESS_NOT_SUPPORTED;
+    if (!count || sub > count) return ABORTIDX_SUBINDEX_NOT_EXISTING;
+    if (!sub || index == 0x2006) return ABORTIDX_READ_ONLY_ENTRY;
+    if (size != (index == 0x2005 ? 2U : 4U)) return ABORTIDX_PARAM_LENGTH_ERROR;
+    if (index == 0x2005) {
+        setting = data[0];
+        if (sub == 1 ? setting > 1U : (setting < 20U || setting > 1000U))
+            return ABORTIDX_VALUE_EXCEEDED;
+        if (sub != 1) value = GAIN_ALPHA(setting);
+    } else {
+        uint32_t bits;
+        HMEMCPY(&bits, data, 4);
+        if ((bits & 0x7f800000UL) == 0x7f800000UL) return ABORTIDX_VALUE_EXCEEDED;
+        HMEMCPY(&value, &bits, 4);
+        id = GainId(index,sub);
+        if (!GainInRange(id,value)) return ABORTIDX_VALUE_EXCEEDED;
+    }
+
+    /* Publish only after validation. Preserve caller IRQ state. */
+    mask = __get_PRIMASK();
+    __disable_irq();
+    if (!GainWriteAllowed(index)) {
+        __set_PRIMASK(mask);
+        return ABORTIDX_IN_THIS_STATE_DATA_CANNOT_BE_READ_OR_STORED;
+    }
+    if (index != 0x2005) {
+        servo_gains.target[id] = value;
+        servo_gains.pending |= (uint8_t)(1U << id);
+    } else if (sub == 1) {
+        servo_gains.smoothing = setting;
+    } else {
+        servo_gains.tau_ms[sub-2] = setting;
+        servo_gains.alpha[sub-2] = value;
+    }
+    __set_PRIMASK(mask);
+    return 0;
+}
+
 BOOL CiA402_GetMotorCommand(INT16 *mode,
                            INT32 *targetPosition,
                            INT32 *targetRpm,
+                           INT32 *acceleration,
                            BOOL *operationEnabled)
 {
     const TCiA402Axis *axis = &LocalAxes[0];
@@ -305,6 +418,7 @@ BOOL CiA402_GetMotorCommand(INT16 *mode,
     *mode = 0;
     *targetPosition = 0;
     *targetRpm = 0;
+    *acceleration = 0;
     *operationEnabled = FALSE;
 
     if (!CiA402_HasMotorEnableRequest(axis))
@@ -316,7 +430,13 @@ BOOL CiA402_GetMotorCommand(INT16 *mode,
     {
         *mode = axis->Objects.objModesOfOperation;      /* 0x6060 */
         *targetPosition = axis->Objects.objTargetPosition; /* 0x607A */
-        *targetRpm = axis->Objects.objTargetVelocity;    /* 0x60FF */
+        if (*mode == CYCLIC_SYNC_POSITION_MODE && sRxPDOassign.u16SubIndex0 == 1 &&
+            sRxPDOassign.aEntries[0] == 0x1600U)
+            *acceleration = accelMrpmS;
+        /* 0x1601 has no velocity field. Never reuse an old 0x60FF there. */
+        if (*mode == CYCLIC_SYNC_VELOCITY_MODE ||
+            (sRxPDOassign.u16SubIndex0 && sRxPDOassign.aEntries[0] == 0x1600U))
+            *targetRpm = axis->Objects.objTargetVelocity; /* CSV: RPM, CSP: milli-RPM */
     }
 
     return *operationEnabled || axis->i16State == STATE_SWITCHED_ON;
@@ -351,6 +471,16 @@ void CiA402_StateMachine(void)
         pCiA402Axis = &LocalAxes[counter];
         StatusWord = pCiA402Axis->Objects.objStatusWord;
         ControlWord6040 = pCiA402Axis->Objects.objControlWord;
+
+        /* Report a latched PDI error from the main loop, never inside SPI. */
+        if (BSP_EcatSpiHasFault() && pCiA402Axis->i16State != STATE_FAULT &&
+            pCiA402Axis->i16State != STATE_FAULT_REACTION_ACTIVE)
+        {
+            MotorStop();
+            pCiA402Axis->u16PendingOptionCode = 0U;
+            pCiA402Axis->Objects.objErrorCode = ERROR_ESC_SPI;
+            pCiA402Axis->i16State = STATE_FAULT_REACTION_ACTIVE;
+        }
 
         /*clear statusword state and controlword processed complete bits*/
         StatusWord &= ~(STATUSWORD_STATE_MASK | STATUSWORD_REMOTE);
@@ -491,6 +621,15 @@ void CiA402_StateMachine(void)
 
             if ((ControlWord6040 & CONTROLWORD_COMMAND_FAULTRESET_MASK) == CONTROLWORD_COMMAND_FAULTRESET)
             {
+                if (BSP_EcatSpiHasFault())
+                {
+                    if (nAlStatus != STATE_OP || !bEcatOutputUpdateRunning ||
+                        !bEcatFirstOutputsReceived || ControlWord6040 != 0x0080U ||
+                        !BSP_EcatSpiTryReset())
+                        break;
+                    if (pCiA402Axis->Objects.objErrorCode == ERROR_ESC_SPI)
+                        pCiA402Axis->Objects.objErrorCode = 0U;
+                }
                 pCiA402Axis->i16State = STATE_SWITCH_ON_DISABLED;// Transition 15
             }
             break;
@@ -1117,6 +1256,7 @@ UINT16 APPL_StartOutputHandler(void)
 
 UINT16 APPL_StopOutputHandler(void)
 {
+    BSP_EcatSpiObserveOutput(0U, 0U);
     MotorStop();
     return ALSTATUSCODE_NOERROR;
 }
@@ -1354,6 +1494,7 @@ void APPL_OutputMapping(UINT16* pData)
         case 0:    //csp/csv RxPDO    entries
             {
             TCiA402PDO1600 *pOutputs = (TCiA402PDO1600 *)pTmpData;
+            accelMrpmS = (INT32)SWAPDWORD(pOutputs->ObjAccelerationMrpmS);
 
             LocalAxes[AxisIndex].Objects.objControlWord = SWAPWORD(pOutputs->ObjControlWord);
             LocalAxes[AxisIndex].Objects.objTargetPosition = SWAPDWORD(pOutputs->ObjTargetPosition);
@@ -1368,6 +1509,7 @@ void APPL_OutputMapping(UINT16* pData)
         case 1:    //csp RxPDO    entries
             {
             TCiA402PDO1601 *pOutputs = (TCiA402PDO1601 *)pTmpData;
+            accelMrpmS = 0;
 
             LocalAxes[AxisIndex].Objects.objControlWord = SWAPWORD(pOutputs->ObjControlWord);
             LocalAxes[AxisIndex].Objects.objTargetPosition = SWAPDWORD(pOutputs->ObjTargetPosition);
@@ -1380,6 +1522,7 @@ void APPL_OutputMapping(UINT16* pData)
         case 2:    //csv RxPDO    entries
             {
             TCiA402PDO1602 *pOutputs = (TCiA402PDO1602 *)pTmpData;
+            accelMrpmS = 0;
 
             LocalAxes[AxisIndex].Objects.objControlWord = SWAPWORD(pOutputs->ObjControlWord);
             LocalAxes[AxisIndex].Objects.objTargetVelocity    = SWAPDWORD(pOutputs->ObjTargetVelocity);
@@ -1390,6 +1533,16 @@ void APPL_OutputMapping(UINT16* pData)
             }
             break;
         }
+    }
+    if (BSP_EcatSpiHasFault())
+    {
+        BSP_EcatSpiObserveOutput(nAlStatus == STATE_OP && bEcatOutputUpdateRunning &&
+                                 bEcatFirstOutputsReceived && LocalAxes[0].bAxisIsActive &&
+                                 LocalAxes[0].i16State == STATE_FAULT &&
+                                 sRxPDOassign.u16SubIndex0 == 1U &&
+                                 sRxPDOassign.aEntries[0] >= 0x1600U &&
+                                 sRxPDOassign.aEntries[0] <= 0x1602U,
+                                 LocalAxes[0].Objects.objControlWord);
     }
 }
 /////////////////////////////////////////////////////////////////////////////////////////

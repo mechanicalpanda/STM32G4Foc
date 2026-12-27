@@ -225,13 +225,16 @@ volatile uint32_t motor_encoder_zero;
 
 static volatile MotorLoopCommand motor_loop_command = {0};
 
-static void MotorPublishLoopCommand(int8_t mode, int32_t target_position)
+static void MotorPublishLoopCommand(int8_t mode, int32_t target_position,
+                                    int32_t velocity_ff_mrpm, int32_t accel_mrpm_s)
 {
     const uint32_t primask = __get_PRIMASK();
 
     __disable_irq();
     motor_loop_command.mode = mode;
     motor_loop_command.target_position = target_position;
+    motor_loop_command.velocity_ff_mrpm = velocity_ff_mrpm;
+    motor_loop_command.accel_mrpm_s = accel_mrpm_s;
     __set_PRIMASK(primask);
 }
 
@@ -243,6 +246,8 @@ MotorLoopCommand MotorGetLoopCommand(void)
     __disable_irq();
     command.mode = motor_loop_command.mode;
     command.target_position = motor_loop_command.target_position;
+    command.velocity_ff_mrpm = motor_loop_command.velocity_ff_mrpm;
+    command.accel_mrpm_s = motor_loop_command.accel_mrpm_s;
     __set_PRIMASK(primask);
 
     return command;
@@ -251,6 +256,9 @@ MotorLoopCommand MotorGetLoopCommand(void)
 static bool motor_angle_ready;
 static bool motor_aligning;
 static volatile bool csp_target_accepted;
+/* Keep this interlock across MotorStop(): 750 milli-RPM must never
+ * become a 750 RPM CSV command on a mode change. */
+static bool csp_velocity_needs_zero;
 static uint32_t align_start_ms;
 
 bool MotorAngleIsReady(void)
@@ -264,7 +272,7 @@ void MotorStop(void)
     motor_control_active = false;
     motor_speed_reference = 0.0f;
     csp_target_accepted = false;
-    MotorPublishLoopCommand(0, 0);
+    MotorPublishLoopCommand(0, 0, 0, 0);
     motor_aligning = false;
 }
 
@@ -298,19 +306,25 @@ static void MotorService(void)
     const INT16 mode = CYCLIC_SYNC_VELOCITY_MODE;
     const INT32 targetPosition = 0;
     INT32 targetRpm = MOTOR_TIMING_TARGET_RPM;
+    const INT32 acceleration = 0;
     const BOOL operationEnabled = TRUE;
 
     if (HAL_ADC_GetError(&hadc1) != HAL_ADC_ERROR_NONE || !isCurrCalib)
 #else
     INT16 mode;
     INT32 targetPosition;
-    INT32 targetRpm;
+    INT32 targetRpm, acceleration;
     BOOL operationEnabled;
 
-    if (BSP_EcatSpiHasFault() ||
-        !CiA402_GetMotorCommand(&mode, &targetPosition,
-                               &targetRpm, &operationEnabled) ||
-        !isCurrCalib)
+    /* Snapshot mode, position, velocity and acceleration from the same PDO update. */
+    const uint32_t primask = __get_PRIMASK();
+    BOOL commandValid;
+    __disable_irq();
+    commandValid = CiA402_GetMotorCommand(&mode, &targetPosition,
+                                         &targetRpm, &acceleration, &operationEnabled);
+    __set_PRIMASK(primask);
+
+    if (BSP_EcatSpiHasFault() || !commandValid || !isCurrCalib)
 #endif
     {
         MotorStop();
@@ -336,10 +350,24 @@ static void MotorService(void)
     }
 
     if (!operationEnabled)
+    {
+        if (motor_control_active)
+            MotorStop();
         return;
+    }
+
+    if (targetRpm == 0)
+        csp_velocity_needs_zero = false;
+    else if (mode == CYCLIC_SYNC_POSITION_MODE)
+        csp_velocity_needs_zero = true;
 
     if (mode == CYCLIC_SYNC_VELOCITY_MODE)
     {
+        if (csp_velocity_needs_zero)
+        {
+            MotorStop();
+            return;
+        }
         if (csp_target_accepted)
             MotorStop();
 
@@ -350,7 +378,7 @@ static void MotorService(void)
 
         motor_speed_reference =
             (float)targetRpm * (ENC_PLL_CPR * ENC_PLL_TS / 60.0f);
-        MotorPublishLoopCommand(CYCLIC_SYNC_VELOCITY_MODE, 0);
+        MotorPublishLoopCommand(CYCLIC_SYNC_VELOCITY_MODE, 0, 0, 0);
     }
     else if (mode == CYCLIC_SYNC_POSITION_MODE)
     {
@@ -360,16 +388,17 @@ static void MotorService(void)
                 MotorStop();
 
             const int32_t actual_position = position_count;
-            MotorPublishLoopCommand(CYCLIC_SYNC_POSITION_MODE, actual_position);
+            MotorPublishLoopCommand(CYCLIC_SYNC_POSITION_MODE, actual_position, 0, 0);
 
             /* Require the master to start from the reported actual position. */
-            if (targetPosition != actual_position)
+            if (targetPosition != actual_position || targetRpm != 0 || acceleration != 0)
                 return;
 
             csp_target_accepted = true;
         }
 
-        MotorPublishLoopCommand(CYCLIC_SYNC_POSITION_MODE, targetPosition);
+        /* 0x60FF is in milli-RPM for our combined CSP mapping. */
+        MotorPublishLoopCommand(CYCLIC_SYNC_POSITION_MODE, targetPosition, targetRpm, acceleration);
     }
     else
     {

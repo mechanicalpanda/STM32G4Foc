@@ -105,6 +105,8 @@ typedef union
 /* 函数声明 ------------------------------------------------------------------*/
 void BSP_EcatSpiInit(void);
 uint8_t BSP_EcatSpiHasFault(void);
+void BSP_EcatSpiObserveOutput(uint8_t valid, uint16_t control);
+uint8_t BSP_EcatSpiTryReset(void);
 uint32_t BSP_EcatSpiErrorCount(void);
 void ADC_GPIO_Configuration(void);
 void ADC_Configuration(void);
