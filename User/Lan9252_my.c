@@ -30,14 +30,14 @@ HAL_StatusTypeDef LAN9252_ReadReg(uint16_t reg_addr, uint32_t *p_data)
     if (p_data == NULL)
         return HAL_ERROR;
 
-    uint8_t tx_buf[7] = {
-        0x03,                          // 普通读，无dummy
+    uint8_t tx_buf[8] = {
+        0x0B,                          // FAST_READ at 40 MHz
         (uint8_t)(reg_addr >> 8),       // 地址高字节
         (uint8_t)reg_addr,              // 地址低字节
-        0xFF, 0xFF, 0xFF, 0xFF
+        0x01, 0xFF, 0xFF, 0xFF, 0xFF  // dummy byte, then four data bytes
     };
 
-    uint8_t rx_buf[7] = {0};
+    uint8_t rx_buf[8] = {0};
     LAN9252_CS_Enable();                // 必须拉低CS
     HAL_StatusTypeDef ret =
         HAL_SPI_TransmitReceive(&hspi3,
@@ -50,10 +50,10 @@ HAL_StatusTypeDef LAN9252_ReadReg(uint16_t reg_addr, uint32_t *p_data)
 
     if (ret == HAL_OK)
     {
-        *p_data =  (uint32_t)rx_buf[3]
-                 | ((uint32_t)rx_buf[4] << 8)
-                 | ((uint32_t)rx_buf[5] << 16)
-                 | ((uint32_t)rx_buf[6] << 24);
+        *p_data =  (uint32_t)rx_buf[4]
+                 | ((uint32_t)rx_buf[5] << 8)
+                 | ((uint32_t)rx_buf[6] << 16)
+                 | ((uint32_t)rx_buf[7] << 24);
     }
     return ret;
 }
